@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-An internal team tool: upload documents → chunk & embed → index into a vector DB → answer questions over them with RAG, traced by Langfuse. FastAPI backend + Vue 3 frontend.
+An internal team tool: upload documents → chunk & embed → index into a vector DB → answer questions over them with RAG. FastAPI backend + Vue 3 frontend.
 
-**Phasing matters.** Only **M1 (skeleton)** is built: login, users, knowledge-base CRUD. Document ingestion, chunking, retrieval, QA and Langfuse integration are M2–M5 and do **not** exist yet — no `documents`/`chunks` tables, no arq worker, no LangChain, no vector columns. Do not assume them.
+**Phasing matters.** Only **M1 (skeleton)** is built: login, users, knowledge-base CRUD. Document ingestion, chunking, retrieval and QA are M2–M5 and do **not** exist yet — no `documents`/`chunks` tables, no arq worker, no LangChain, no vector columns, no MinIO. Do not assume them.
 
 Authoritative docs:
 - `docs/superpowers/specs/2026-10-01-rag-platform-design.md` — the approved design (tech choices, data model, permissions, all five milestones)
@@ -45,7 +45,7 @@ Middleware: `docker compose up -d` brings up postgres (`pgvector/pgvector:pg17`)
 
 Layered, one direction: `config` → `db` → `models` → `schemas` → `deps` → `routers`.
 
-- `app/config.py` is the **only** place that reads environment variables. Everything else imports the `settings` singleton.
+- `app/config.py` is the **only** place that reads environment variables. Everything else imports the `settings` singleton. Chat and embeddings come from **two different vendors** (MiniMax / Alibaba Bailian), so there is no single `OPENAI_BASE_URL` — keys and base URLs are prefixed per purpose.
 - `app/db.py` owns the async engine, `SessionFactory` and the `get_session` dependency. All DB access is async — never introduce a sync `Session`.
 - `app/deps.py` is the auth seam, and the file to read before adding any protected route. `CurrentUser` = any logged-in user; `AdminUser` = admin-only, raising 403. Both are `Annotated[...]` aliases used as parameter types.
 - `app/security.py` — pwdlib password hashing, PyJWT encode/decode. `verify_password` returns `False` (not raises) on a malformed stored hash, so storage corruption yields a 401 rather than a 500.
@@ -69,7 +69,11 @@ Layered, one direction: `config` → `db` → `models` → `schemas` → `deps` 
 
 ### Migrations
 
-`alembic/versions/0001_initial_schema.py` is **hand-written**, because autogenerate needs a live database. `tests/conftest.py` builds the schema with `Base.metadata.create_all`, not `alembic upgrade head` — so a wrong migration passes every DB test. `tests/test_migrations.py` closes that hole by asserting `compare_metadata` finds no drift; run it whenever models change.
+`alembic/versions/0001_initial_schema.py` is **hand-written**, because autogenerate needs a live database. `0002_enable_pgvector.py` enables the `vector` extension; its `downgrade()` is deliberately a no-op, for the reason in the file.
+
+`tests/conftest.py` builds the schema with `Base.metadata.create_all`, not `alembic upgrade head` — so a wrong migration passes every DB test. `tests/test_migrations.py` closes that hole by asserting `compare_metadata` finds no drift; run it whenever models change.
+
+**A migration that does anything beyond table DDL must be mirrored in the `engine` fixture.** Migration 0002 is the worked example — it creates the pgvector extension, but tests never run migrations, so `conftest.py` creates it too. Skip that and you get the worst failure shape: the drift test passes while every test touching a vector column fails.
 
 ## Frontend architecture
 
