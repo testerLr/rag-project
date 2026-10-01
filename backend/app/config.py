@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-v4"
     embedding_dim: int = 1024
 
+    # 仅测试使用。设了它，tests/conftest.py 就直接连这个库，不再起 testcontainers
+    # 容器——用于「开发机没有 Docker，中间件部署在别的机器上」的场景。
+    # 必须是专用测试库：这些测试每个用例都会 drop_all + create_all。
+    test_database_url: str | None = None
+
     @property
     def database_url(self) -> str:
         # 密码需做 URL 编码：含 @ : / 等字符时若不编码会拼出畸形 DSN，
