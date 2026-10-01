@@ -2,7 +2,7 @@ import uuid
 
 import pytest
 
-from app.storage.objects import MinioObjectStore, build_object_key
+from app.storage.objects import FileSystemObjectStore, build_object_key, build_object_store
 
 
 def test_build_object_key_follows_the_designed_layout():
@@ -28,11 +28,16 @@ def test_build_object_key_strips_path_traversal(supplied, expected_tail):
     assert ".." not in key.split("/")[-1] or expected_tail == "..."
 
 
-def test_minio_store_requires_a_bucket():
-    with pytest.raises(ValueError):
-        MinioObjectStore(
-            endpoint="localhost:9000",
-            access_key="a",
-            secret_key="b",
-            bucket="",
-        )
+def test_build_object_store_returns_a_filesystem_instance_with_storage_root():
+    store = build_object_store()
+    assert isinstance(store, FileSystemObjectStore)
+    # 构造时就该保证 root 存在
+    assert store._root.exists()
+
+
+def test_path_traversal_in_key_is_rejected(tmp_path):
+    # key 里的 ../ 试图跳出 root，必须拒绝
+    store = FileSystemObjectStore(root=str(tmp_path))
+    with pytest.raises(Exception):
+        # _resolve 是私有的，但这是验收它的安全保证——直接调
+        store._resolve("../../etc/passwd")

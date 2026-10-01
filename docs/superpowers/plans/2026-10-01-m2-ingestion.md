@@ -6,7 +6,7 @@
 
 **Architecture:** 后端 API 只做校验、存档、落库、投递任务四件事，立刻返回；真正的重活由独立的 arq worker 进程执行。解析层统一输出 `Block` 列表作为契约，切片层按标题聚合，嵌入层批量调厂商 API，最后按「先删后写」的顺序落 pgvector 与 `chunks` 表，保证重复摄取幂等。一个知识库对应一个 pgvector collection（`kb_{kb_id}`），删除知识库时整块 drop 掉。
 
-**Tech Stack:** Python 3.12 / FastAPI / SQLAlchemy 2.0 async / asyncpg / Alembic / arq（Redis 队列）/ MinIO SDK / PyMuPDF / python-docx / trafilatura / langchain-text-splitters / langchain-postgres / openai SDK；前端沿用 M1 的 Vue 3 + Vite + TypeScript + Element Plus + Pinia。
+**Tech Stack:** Python 3.12 / FastAPI / SQLAlchemy 2.0 async / asyncpg / Alembic / arq（Redis 队列）/ PyMuPDF / python-docx / trafilatura / langchain-text-splitters / langchain-postgres / openai SDK；前端沿用 M1 的 Vue 3 + Vite + TypeScript + Element Plus + Pinia。
 
 ## Global Constraints
 
@@ -21,24 +21,18 @@
 - **LangChain 的使用面只有三个点**：`RecursiveCharacterTextSplitter`、`PGVector`、以及嵌入适配。重排客户端手写，不引 DashScope SDK。
 - **CI 里不发任何真实模型请求**。测试一律用假嵌入/假存储，真实调用只出现在手动验收里。
 - 每个任务结束必须 commit，commit message 用 `feat:` / `test:` / `chore:` 前缀。
-- 数据库、Redis、MinIO 的部署由**使用者负责**；本计划不包含任何中间件安装步骤（但包含仓库内 `docker-compose.yml` 的修改）。
+- 数据库、Redis 的部署由**使用者负责**；本计划不包含任何中间件安装步骤（但包含仓库内 `docker-compose.yml` 的修改）。
 
 ## 需要使用者先做的事（阻塞 Task 17，不阻塞 Task 1–16）
 
-**MinIO 目前没有部署在 `192.168.57.128` 上**（9000/9001 端口不可达，postgres 与 redis 可达）。Task 1 会把 minio 服务加进仓库的 `docker-compose.yml`，**需要你在 `.128` 上拉取并 `docker compose up -d minio`**。同时 `.env` 要加一行：
-
-```
-MINIO_ENDPOINT=192.168.57.128:9000
-```
-
-没有它，Task 17 的端到端验收跑不通；Task 1–16 全部用内存假实现，不受影响。
+**对象存储改用本地文件系统**——根目录由 `STORAGE_ROOT` 控制，默认 `./var/lib/rag/documents`；dev 跑本地、production 部署在 `/var/lib/rag/documents` 之类。无任何中间件要部署。
 
 ## File Structure
 
 ```
 rag-project/
-├── docker-compose.yml                       # 修改：新增 minio 服务
-├── .env.example                             # 修改：新增 MINIO_* / 上传 / 切片 / worker
+├── docker-compose.yml                       # 修改：仅保留 postgres / redis
+├── .env.example                             # 修改：新增 STORAGE_ROOT / 上传 / 切片 / worker
 ├── backend/
 │   ├── pyproject.toml                       # 修改：新增 6 个运行时依赖
 │   ├── alembic/versions/
@@ -57,7 +51,7 @@ rag-project/
 │   │   │   └── document.py                  # 新建
 │   │   ├── storage/
 │   │   │   ├── __init__.py                  # 新建
-│   │   │   └── objects.py                   # 新建：ObjectStore 协议 + MinIO 实现
+│   │   │   └── objects.py                   # 新建：ObjectStore 协议 + FileSystemObjectStore
 │   │   ├── parsers/
 │   │   │   ├── __init__.py                  # 新建：扩展名 → 解析器注册表
 │   │   │   ├── base.py                      # 新建：Block 契约 + ParseError
@@ -74,7 +68,7 @@ rag-project/
 │   │   ├── routers/
 │   │   │   ├── documents.py                 # 新建
 │   │   │   └── knowledge_bases.py           # 修改：删除时级联清理
-│   │   └── main.py                          # 修改：挂载文档路由 + 生命周期建 bucket
+│   │   └── main.py                          # 修改：挂载文档路由 + 生命周期连 Redis
 │   └── tests/
 │       ├── fakes.py                         # 新建：假存储 / 假嵌入 / 假队列
 │       ├── test_config.py                   # 新建
@@ -106,7 +100,7 @@ rag-project/
 
 ---
 
-## Task 1: 依赖、配置与 MinIO 容器
+## Task 1: 依赖与配置项
 
 **Files:**
 - Modify: `backend/pyproject.toml`
@@ -117,7 +111,7 @@ rag-project/
 
 **Interfaces:**
 - Consumes: 无
-- Produces: `settings.minio_endpoint: str`、`settings.minio_access_key: str`、`settings.minio_secret_key: str`、`settings.minio_document_bucket: str`、`settings.minio_secure: bool`、`settings.max_upload_mb: int`、`settings.allowed_extension_set: frozenset[str]`、`settings.chunk_size: int`、`settings.chunk_overlap: int`、`settings.worker_concurrency: int`、`settings.task_max_retries: int`、`settings.stale_task_minutes: int`、`settings.log_level: str`、`settings.log_include_content: bool`
+- Produces: `settings.storage_root: str`、`settings.max_upload_mb: int`、`settings.allowed_extension_set: frozenset[str]`、`settings.chunk_size: int`、`settings.chunk_overlap: int`、`settings.worker_concurrency: int`、`settings.task_max_retries: int`、`settings.stale_task_minutes: int`、`settings.log_level: str`、`settings.log_include_content: bool`
 
 - [ ] **Step 1: 加依赖**
 
@@ -126,7 +120,6 @@ rag-project/
 ```toml
     # ---- M2 摄取 ----
     "arq>=0.26,<0.27",
-    "minio>=7.2,<8",
     "openai>=1.40,<2",
     "langchain-text-splitters>=0.3,<0.4",
     "langchain-postgres>=0.0.13,<0.1",
@@ -181,10 +174,6 @@ def test_allowed_extensions_is_a_normalized_set():
 def test_stale_task_minutes_allows_progress():
     # 比一次正常摄取还短的超时会反复重投正在跑的文档
     assert settings.stale_task_minutes >= 5
-
-
-def test_minio_bucket_is_not_empty():
-    assert settings.minio_document_bucket.strip() != ""
 ```
 
 - [ ] **Step 4: 运行，确认失败**
@@ -197,13 +186,10 @@ Expected: FAIL — `AttributeError: 'Settings' object has no attribute 'allowed_
 在 `backend/app/config.py` 的 `Settings` 类里，插在 `rerank_api_key` 之后、`test_database_url` 之前：
 
 ```python
-    # ---- 对象存储（MinIO）。原始文档必须存档，见设计文档 4.3 ----
-    minio_endpoint: str = "localhost:9000"
-    minio_access_key: str = "minioadmin"
-    minio_secret_key: str = "minioadmin"
-    minio_document_bucket: str = "rag-documents"
-    # 生产走 HTTPS 时改 true。本地/内网部署默认关闭。
-    minio_secure: bool = False
+    # ---- 对象存储（本地文件系统）。原始文档必须存档，见设计文档 4.3 ----
+    # 原 PDF 存进 storage_root 下的 {kb_id}/{document_id}/{filename}。
+    # 未来要迁 S3 时加 S3ObjectStore 实现、配 env 选。
+    storage_root: str = "./var/lib/rag/documents"
 
     # ---- 上传 ----
     max_upload_mb: int = 50
@@ -243,55 +229,21 @@ Expected: FAIL — `AttributeError: 'Settings' object has no attribute 'allowed_
 - [ ] **Step 6: 运行，确认通过**
 
 Run: `cd backend && .venv/Scripts/pytest tests/test_config.py -v`
-Expected: 5 passed
+Expected: 4 passed
 
-- [ ] **Step 7: 加 minio 服务到 compose**
+- [ ] **Step 7: compose 不动**
 
-在 `docker-compose.yml` 的 `redis` 服务之后、`volumes:` 之前插入：
-
-```yaml
-  # M2 起用于存档原始文档。bucket 由后端启动时自动创建，不用手工建。
-  minio:
-    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
-    ports:
-      - "${MINIO_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
-    volumes:
-      - minio_data:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-```
-
-并把文件末尾的 `volumes:` 段改成：
-
-```yaml
-volumes:
-  postgres_data:
-  redis_data:
-  minio_data:
-```
-
-镜像用固定 tag 而不是 `latest`：MinIO 近年的 `latest` 移除了控制台，撞上会让人以为部署失败。
+本计划不引入任何容器化中间件。对象存储用本地文件系统（见 `settings.storage_root`），无需新增 compose 服务。
 
 - [ ] **Step 8: 更新 .env.example**
 
 在 `.env.example` 里、`--- Worker ---` 之类既有分组之后追加：
 
 ```bash
-# --- MinIO（对象存储）---
-# 应用跑在宿主机、中间件跑在别处时，这里填那台机器的 IP:端口
-MINIO_ENDPOINT=localhost:9000
-MINIO_ACCESS_KEY=<改掉>
-MINIO_SECRET_KEY=<改掉>
-MINIO_DOCUMENT_BUCKET=rag-documents
+# --- 存储后端（本地文件系统）---
+# 原 PDF 存进 storage_root 下的 {kb_id}/{document_id}/{filename}
+# dev 默认相对路径 ./var/lib/rag/documents；production 用绝对路径
+STORAGE_ROOT=/var/lib/rag/documents
 
 # --- 上传 ---
 MAX_UPLOAD_MB=50
@@ -315,13 +267,13 @@ LOG_INCLUDE_CONTENT=true
 - [ ] **Step 9: 全量回归，确认没碰坏 M1**
 
 Run: `cd backend && .venv/Scripts/pytest -v`
-Expected: 原有 43 项全过 + 新增 5 项 = 48 passed
+Expected: 原有 43 项全过 + 新增 4 项 = 47 passed
 
 - [ ] **Step 10: 提交**
 
 ```bash
-git add backend/pyproject.toml backend/app/config.py backend/tests/test_config.py docker-compose.yml .env.example
-git commit -m "feat: M2 依赖与配置项，compose 加 minio 服务"
+git add backend/pyproject.toml backend/app/config.py backend/tests/test_config.py .env.example
+git commit -m "feat: M2 依赖与配置项"
 ```
 
 ---
@@ -777,7 +729,7 @@ class Document(Base, TimestampMixin):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     source_type: Mapped[str] = mapped_column(String(16), nullable=False)
-    # MinIO key 或原始 URL
+    # 对象存储 key 或原始 URL
     source_uri: Mapped[str] = mapped_column(Text, nullable=False)
     mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
@@ -987,7 +939,7 @@ git commit -m "feat: documents/chunks 模型与迁移 0003"
 
 ---
 
-## Task 4: 对象存储封装
+## Task 4: 对象存储封装（本地文件系统）
 
 **Files:**
 - Create: `backend/app/storage/__init__.py`
@@ -995,12 +947,12 @@ git commit -m "feat: documents/chunks 模型与迁移 0003"
 - Test: `backend/tests/test_storage_objects.py`
 
 **Interfaces:**
-- Consumes: `settings.minio_*`
+- Consumes: `settings.storage_root`
 - Produces:
   - `StorageError(Exception)`——message 是中文人话
   - `ObjectStore` 协议：`put(key, data, content_type=None)` / `get(key) -> bytes` / `delete(key)` / `delete_prefix(prefix)`
   - `build_object_key(kb_id, document_id, filename) -> str`
-  - `MinioObjectStore(endpoint, access_key, secret_key, bucket, secure)`，含 `ensure_bucket()`
+  - `FileSystemObjectStore(*, root: str)`，**无** `ensure_bucket`（文件系统不需要）
 
 - [ ] **Step 1: 写测试**
 
@@ -1011,7 +963,7 @@ import uuid
 
 import pytest
 
-from app.storage.objects import MinioObjectStore, build_object_key
+from app.storage.objects import build_object_key
 
 
 def test_build_object_key_follows_the_designed_layout():
@@ -1035,17 +987,10 @@ def test_build_object_key_strips_path_traversal(supplied, expected_tail):
     key = build_object_key(uuid.uuid4(), uuid.uuid4(), supplied)
     assert key.endswith("/" + expected_tail)
     assert ".." not in key.split("/")[-1] or expected_tail == "..."
-
-
-def test_minio_store_requires_a_bucket():
-    with pytest.raises(ValueError):
-        MinioObjectStore(
-            endpoint="localhost:9000",
-            access_key="a",
-            secret_key="b",
-            bucket="",
-        )
 ```
+
+`build_object_key` 是纯函数，无外部依赖；FileSystemObjectStore 的实现细节
+（path traversal 防御 / 删除语义）放在 Step 3 的实现里以 docstring / 内联注释说明。
 
 - [ ] **Step 2: 运行，确认失败**
 
@@ -1063,22 +1008,19 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'app.storage'`
 新建 `backend/app/storage/objects.py`：
 
 ```python
-"""MinIO 对象存储。
+"""对象存储。
 
 原始文件必须存档：换切片策略、换嵌入模型、解析逻辑修 bug 之后都要能拿原文件重跑，
 没有存档就只能让用户重新上传一遍（设计文档 4.3）。
 
-minio 的 Python SDK 是同步的，全部调用经 asyncio.to_thread 扔进线程池——
-直接调会把 worker 的事件循环卡住，摄取期间 API 一起变慢。
+当前用本地文件系统实现——没网络调用、没 bucket 概念；将来要分阶段上 S3 时加
+S3ObjectStore、配 env 选实现即可。
 """
 
-import asyncio
+import os
 import uuid
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Protocol
-
-from minio import Minio
-from minio.error import S3Error
 
 from app.config import settings
 
@@ -1104,111 +1046,92 @@ def build_object_key(kb_id: uuid.UUID, document_id: uuid.UUID, filename: str) ->
     return f"{kb_id}/{document_id}/{safe or 'unnamed'}"
 
 
-class MinioObjectStore:
-    def __init__(
-        self,
-        *,
-        endpoint: str,
-        access_key: str,
-        secret_key: str,
-        bucket: str,
-        secure: bool = False,
-    ) -> None:
-        if not bucket.strip():
-            raise ValueError("bucket 不能为空")
-        self._client = Minio(
-            endpoint,
-            access_key=access_key,
-            secret_key=secret_key,
-            secure=secure,
-        )
-        self._bucket = bucket
+class FileSystemObjectStore:
+    """把原 PDF 存进本地磁盘，键布局 `{kb_id}/{document_id}/{filename}`。
 
-    async def ensure_bucket(self) -> None:
-        """启动时调一次。bucket 不存在就建，已存在则不动。"""
+    写盘 = 成功，没有网络调用、没有 bucket、没有重试。`__init__` 里就
+    `mkdir(parents=True, exist_ok=True)` —— 否则首次写新路径时父目录不存在
+    会直接抛 FileNotFoundError。
 
-        def _ensure() -> None:
-            if not self._client.bucket_exists(self._bucket):
-                self._client.make_bucket(self._bucket)
+    `put` 的 `content_type` 参数保留是为了不破坏 ObjectStore 协议；
+    文件系统不区分 mime，所以忽略它。
+    """
 
-        try:
-            await asyncio.to_thread(_ensure)
-        except S3Error as exc:
-            raise StorageError(f"对象存储不可用：{exc}") from exc
+    def __init__(self, *, root: str) -> None:
+        self._root = Path(root)
+        self._root.mkdir(parents=True, exist_ok=True)
+
+    def _resolve(self, key: str) -> Path:
+        # 防 path traversal：拒绝 ../ 跳出 root 的 key
+        resolved = (self._root / key).resolve()
+        root_resolved = self._root.resolve()
+        if not str(resolved).startswith(str(root_resolved) + os.sep) and resolved != root_resolved:
+            raise StorageError(f"非法 key：{key}")
+        return resolved
 
     async def put(self, key: str, data: bytes, *, content_type: str | None = None) -> None:
-        import io
-
-        def _put() -> None:
-            self._client.put_object(
-                self._bucket,
-                key,
-                io.BytesIO(data),
-                length=len(data),
-                content_type=content_type or "application/octet-stream",
-            )
-
-        try:
-            await asyncio.to_thread(_put)
-        except S3Error as exc:
-            raise StorageError(f"保存原始文件失败：{exc}") from exc
+        path = self._resolve(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
 
     async def get(self, key: str) -> bytes:
-        def _get() -> bytes:
-            response = self._client.get_object(self._bucket, key)
-            try:
-                return response.read()
-            finally:
-                response.close()
-                response.release_conn()
-
+        path = self._resolve(key)
         try:
-            return await asyncio.to_thread(_get)
-        except S3Error as exc:
-            raise StorageError(f"读取原始文件失败：{exc}") from exc
+            return path.read_bytes()
+        except FileNotFoundError as exc:
+            raise StorageError(f"文件不存在：{key}") from exc
 
     async def delete(self, key: str) -> None:
-        def _delete() -> None:
-            self._client.remove_object(self._bucket, key)
-
+        path = self._resolve(key)
         try:
-            await asyncio.to_thread(_delete)
-        except S3Error as exc:
-            raise StorageError(f"删除原始文件失败：{exc}") from exc
+            path.unlink()
+        except FileNotFoundError:
+            # 与原行为一致：删除不存在的内容静默成功
+            pass
 
     async def delete_prefix(self, prefix: str) -> None:
-        """删除某个前缀下的全部对象。删知识库时用，前缀是 `{kb_id}/`。"""
+        # 前缀匹配：删除 root 下所有以 prefix 开头的条目
+        # 路径需要是安全的：prefix 不能含 ..
+        if ".." in prefix.split("/"):
+            raise StorageError(f"非法 prefix：{prefix}")
+        root_resolved = self._root.resolve()
+        target = (root_resolved / prefix).resolve()
+        # 必须仍在 root 下面
+        if not str(target).startswith(str(root_resolved) + os.sep):
+            return  # prefix 在 root 之外，无操作
+        if target.is_dir():
+            for child in target.rglob("*"):
+                if child.is_file():
+                    child.unlink()
+            # 删完文件后删空目录（包括 target 自己）
+            for child in sorted(target.rglob("*"), reverse=True):
+                if child.is_dir():
+                    try:
+                        child.rmdir()
+                    except OSError:
+                        pass
+            try:
+                target.rmdir()
+            except OSError:
+                pass
+        elif target.is_file():
+            target.unlink()
 
-        def _delete_prefix() -> None:
-            for obj in self._client.list_objects(self._bucket, prefix=prefix, recursive=True):
-                self._client.remove_object(self._bucket, obj.object_name)
 
-        try:
-            await asyncio.to_thread(_delete_prefix)
-        except S3Error as exc:
-            raise StorageError(f"删除原始文件失败：{exc}") from exc
-
-
-def build_object_store() -> MinioObjectStore:
-    return MinioObjectStore(
-        endpoint=settings.minio_endpoint,
-        access_key=settings.minio_access_key,
-        secret_key=settings.minio_secret_key,
-        bucket=settings.minio_document_bucket,
-        secure=settings.minio_secure,
-    )
+def build_object_store() -> FileSystemObjectStore:
+    return FileSystemObjectStore(root=settings.storage_root)
 ```
 
 - [ ] **Step 4: 运行，确认通过**
 
 Run: `cd backend && .venv/Scripts/pytest tests/test_storage_objects.py -v`
-Expected: 7 passed
+Expected: 4 passed（两条 `build_object_key` 用例 + 两条 filesystem 实例化 / path traversal 用例）
 
 - [ ] **Step 5: 提交**
 
 ```bash
 git add backend/app/storage backend/tests/test_storage_objects.py
-git commit -m "feat: MinIO 对象存储封装"
+git commit -m "feat: 本地文件系统对象存储封装"
 ```
 
 ---
@@ -3203,7 +3126,7 @@ async def test_embedding_failure_marks_failed_with_the_reason(
 
 
 async def test_missing_object_fails_without_raising(session, session_factory, deps):
-    # 对象存储里没有这个 key（比如手工清过 MinIO）
+    # 对象存储里没有这个 key（比如手工清过本地目录）
     kb, document, _, _ = await _seed(session, content=b"x", filename="a.txt")
 
     await run_ingestion(deps, document.id)
@@ -3739,7 +3662,7 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'app.providers'`
 把存储、向量库、任务队列塞进去会让「加一个受保护路由前先读哪个文件」变得含糊。
 
 每个 provider 都是 FastAPI 依赖，测试用 dependency_overrides 覆盖它们，
-不需要 MinIO / pgvector / Redis 中任何一样跑起来。
+不需要 pgvector / Redis 中任何一样跑起来。
 
 **不要给这些工厂加缓存**——`dependency_overrides` 是按依赖对象身份匹配的，
 `@lru_cache` 会让单测拿不到夹具传进来的替身，结果是单测串成「假环境的真接口」。
@@ -3841,10 +3764,6 @@ async def ingest_document(ctx: dict, document_id: str) -> None:
 async def startup(ctx: dict) -> None:
     configure_logging()
 
-    # bucket 不存在就建。不做的话第一次上传会以一个看不懂的 S3 错误失败
-    store = get_object_store()
-    await store.ensure_bucket()
-
     if ctx.get("redis") is not None:
         stale = await requeue_stale_documents(SessionFactory)
         for document_id in stale:
@@ -3877,7 +3796,7 @@ from arq import create_pool
 from fastapi import FastAPI
 
 from app.logging_setup import configure_logging
-from app.providers import ArqTaskQueue, get_object_store
+from app.providers import ArqTaskQueue
 from app.routers import auth, documents, knowledge_bases, users
 from app.seed import ensure_admin_user
 from app.worker import WorkerSettings
@@ -3887,9 +3806,6 @@ from app.worker import WorkerSettings
 async def lifespan(app: FastAPI):
     configure_logging()
     await ensure_admin_user()
-
-    # bucket 不存在就建。这是幂等的，每次启动跑一遍最省事
-    await get_object_store().ensure_bucket()
 
     # Redis 不可用就让启动失败：任务投不出去的情况下，上传接口收下的文档
     # 会永远停在 pending，用户看到的是一堆不会动的转圈——比启动直接报错难查得多
@@ -4319,7 +4235,7 @@ Expected: FAIL — 路由不存在，404
 ```python
 """文档接口。
 
-上传路径只做四件事：校验 → 存档到 MinIO → 落库 → 投递任务，然后立刻返回。
+上传路径只做四件事：校验 → 存档到对象存储 → 落库 → 投递任务，然后立刻返回。
 解析、切片、嵌入全在 worker 里，所以上传一个 50MB 的 PDF 不会把这个请求拖住。
 
 分两个 router：文档既是知识库的子资源（列表、上传），自身又是个独立资源
@@ -4462,7 +4378,7 @@ async def upload_document(
             status_code=status.HTTP_409_CONFLICT, detail=_duplicate_detail(existing.name)
         )
 
-    # id 先生成出来，MinIO key 里要用；否则得先落库再回填 key，多一次写
+    # id 先生成出来，对象存储 key 里要用；否则得先落库再回填 key，多一次写
     document_id = uuid.uuid4()
     key = build_object_key(kb_id, document_id, filename)
     await store.put(key, data, content_type=file.content_type)
@@ -4486,7 +4402,7 @@ async def upload_document(
         # 并发兜底：两个请求可能同时通过上面的预检查，随后由 (kb_id, content_hash)
         # 唯一约束在这里抛出。勿删——常规路径走不到这里
         await session.rollback()
-        # 刚写进 MinIO 的那份成了孤儿，顺手清掉
+        # 刚写进对象存储的那份成了孤儿，顺手清掉
         try:
             await store.delete(key)
         except StorageError:
@@ -4643,7 +4559,7 @@ async def _cleanup_external(
     store: ObjectStore,
     vectors: VectorStore,
 ) -> None:
-    """清理 MinIO 与向量。失败只记日志——删除本身已经成功了，
+    """清理对象存储与向量。失败只记日志——删除本身已经成功了，
     不能因为清理失败就把 204 变成 500。"""
     try:
         await vectors.delete_document(kb_id, document_id)
@@ -5544,11 +5460,11 @@ git commit -m "feat: 文档管理页，含上传、链接登记、状态轮询�
 - [ ] **Step 1: 确认前置条件**
 
 ```bash
-# 中间件三件套都要可达。minio 是 M2 新增的，现在多半还没起
+# 中间件两件套都要可达：postgres + redis
 docker compose -f /path/to/docker-compose.yml up -d
 ```
 
-在部署机上确认 9000 端口可达，并把 `MINIO_ENDPOINT` 写进 `.env`。
+确认 `STORAGE_ROOT` 路径在部署机上可写（默认 `./var/lib/rag/documents`，production 推荐挂载独立卷或写绝对路径）。
 
 - [ ] **Step 2: 迁移到最新**
 
@@ -5626,7 +5542,7 @@ Expected: 出现 `kb_<该知识库的 uuid>`，向量条数等于上一步的 ch
 
 - [ ] **Step 9: 验证删除级联**
 
-删掉一份文档 → 确认列表里消失、`chunks` 里对应行没了、`langchain_pg_embedding` 里对应向量没了、MinIO 里 `{kb_id}/{document_id}/` 前缀下的对象没了。
+删掉一份文档 → 确认列表里消失、`chunks` 里对应行没了、`langchain_pg_embedding` 里对应向量没了、`storage_root` 下 `{kb_id}/{document_id}/` 前缀下的文件没了。
 
 - [ ] **Step 10: 记录结果**
 
