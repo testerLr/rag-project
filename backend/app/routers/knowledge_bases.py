@@ -1,4 +1,6 @@
+import logging
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
@@ -8,12 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db import get_session
 from app.deps import AdminUser, CurrentUser
+from app.logging_setup import log_event
 from app.models import KnowledgeBase
+from app.providers import get_object_store, get_vector_store
 from app.schemas.knowledge_base import (
     KnowledgeBaseCreate,
     KnowledgeBaseRead,
     KnowledgeBaseUpdate,
 )
+from app.services.vector_store import VectorStore
+from app.storage.objects import ObjectStore
 
 router = APIRouter()
 
@@ -127,9 +133,27 @@ async def update_knowledge_base(
 async def delete_knowledge_base(
     kb_id: uuid.UUID,
     _: AdminUser,
-    session: AsyncSession = Depends(get_session),
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[ObjectStore, Depends(get_object_store)],
+    vectors: Annotated[VectorStore, Depends(get_vector_store)],
 ) -> Response:
     kb = await _get_or_404(session, kb_id)
+
+    # documents / chunks 行由外键 ON DELETE CASCADE 带走
     await session.delete(kb)
     await session.commit()
+
+    # **数据库先落地，再清外部状态。** 这个顺序下最坏只留下无人引用的垃圾；
+    # 反过来则可能出现「知识库还在、向量却被 drop 了」——检索静默返回空，
+    # 而界面上一切正常，是最难查的那种故障
+    try:
+        await vectors.drop_collection(kb_id)
+    except Exception as exc:  # noqa: BLE001
+        log_event("drop_collection_failed", level=logging.WARNING, kb_id=str(kb_id), error=str(exc))
+
+    try:
+        await store.delete_prefix(f"{kb_id}/")
+    except Exception as exc:  # noqa: BLE001
+        log_event("delete_objects_failed", level=logging.WARNING, kb_id=str(kb_id), error=str(exc))
+
     return Response(status_code=status.HTTP_204_NO_CONTENT)

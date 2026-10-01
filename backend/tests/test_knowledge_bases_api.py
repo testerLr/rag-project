@@ -135,3 +135,54 @@ async def test_delete_kb_removes_it(client, admin_headers):
     assert deleted.status_code == 204
 
     assert (await client.get(f"/api/kbs/{kb_id}", headers=admin_headers)).status_code == 404
+
+
+import uuid as _uuid
+
+from app.main import app
+from app.models import Document as _Document
+from app.providers import get_object_store, get_vector_store
+from tests.fakes import FakeObjectStore
+
+
+class _FakeVectors:
+    def __init__(self) -> None:
+        self.dropped: list[_uuid.UUID] = []
+
+    async def drop_collection(self, kb_id) -> None:
+        self.dropped.append(kb_id)
+
+    async def delete_document(self, kb_id, document_id) -> None:
+        return None
+
+
+async def test_deleting_a_kb_drops_its_collection_and_objects(
+    client, session, admin_headers
+):
+    from app.models import KnowledgeBase as _KB
+    from app.models import User as _User
+
+    user = _User(username=f"u{_uuid.uuid4().hex[:8]}", password_hash="x", role="admin")
+    session.add(user)
+    await session.flush()
+    kb = _KB(name=f"kb-{_uuid.uuid4().hex[:8]}", embedding_model="m", embedding_dim=8, created_by=user.id)
+    session.add(kb)
+    await session.commit()
+
+    store = FakeObjectStore()
+    vectors = _FakeVectors()
+    app.dependency_overrides[get_object_store] = lambda: store
+    app.dependency_overrides[get_vector_store] = lambda: vectors
+    try:
+        await store.put(f"{kb.id}/doc/手册.pdf", b"pdf bytes")
+
+        response = await client.delete(f"/api/kbs/{kb.id}", headers=admin_headers)
+
+        assert response.status_code == 204
+        # 向量整块 drop，而不是逐条删
+        assert vectors.dropped == [kb.id]
+        # 对象存储里的原始文件一并清掉，否则永远留在那儿没人认领
+        assert store.objects == {}
+    finally:
+        app.dependency_overrides.pop(get_object_store, None)
+        app.dependency_overrides.pop(get_vector_store, None)
