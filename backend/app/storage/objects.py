@@ -8,6 +8,7 @@ minio 的 Python SDK 是同步的，全部调用经 asyncio.to_thread 扔进线�
 """
 
 import asyncio
+import io
 import uuid
 from pathlib import PurePosixPath
 from typing import Protocol
@@ -72,8 +73,6 @@ class MinioObjectStore:
             raise StorageError(f"对象存储不可用：{exc}") from exc
 
     async def put(self, key: str, data: bytes, *, content_type: str | None = None) -> None:
-        import io
-
         def _put() -> None:
             self._client.put_object(
                 self._bucket,
