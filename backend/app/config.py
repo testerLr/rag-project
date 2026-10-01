@@ -60,12 +60,16 @@ class Settings(BaseSettings):
     minio_secure: bool = False
 
     # ---- 上传 ----
+    # 单文件大小上限。路由层在读流时分块检查，超了直接 413。
     max_upload_mb: int = 50
-    # 逗号分隔。用字符串而不是 list[int]，因为 pydantic-settings 解析
+    # 逗号分隔的允许后缀。用字符串而不是 list[str]，因为 pydantic-settings 解析
     # list 类型的环境变量时要求 JSON 语法，写成 ".pdf,.docx" 会直接报错。
     allowed_extensions: str = ".pdf,.docx,.doc,.md,.txt,.markdown"
 
     # ---- 切片 ----
+    # 字符数（不是字节）。800 / 120 是 LangChain RecursiveCharacterTextSplitter
+    # 的常见起始值，配合中文标点分隔符列表（见 app/services/chunking.py），
+    # 一个切片大致对应一段中文段落的体量。
     chunk_size: int = 800
     chunk_overlap: int = 120
 

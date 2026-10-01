@@ -33,6 +33,9 @@ services:
     restart: unless-stopped
 
   # M2 起用于存档原始文档。bucket 由后端启动时自动创建，不用手工建。
+  # 镜像刻意不用 latest：近年 latest 移除了控制台，撞上会让人以为部署失败。
+  # 没有 healthcheck：镜像里没有 mc / curl / wget / bash，restart: unless-stopped
+  # 已在兜底；后端启动时主动建 bucket、不依赖 "depends_on healthy"。
   minio:
     image: minio/minio:RELEASE.2024-10-13T13-34-11Z
     command: server /data --console-address ":9001"
