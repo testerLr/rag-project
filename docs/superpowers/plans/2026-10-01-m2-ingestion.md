@@ -1691,12 +1691,32 @@ git commit -m "feat: DOCX 解析器"
 
 新建 `backend/tests/test_parsers_pdf.py`。样例 PDF 用 PyMuPDF 现造，不往仓库塞二进制。
 
+**注意：PyMuPDF 默认字体是 Helvetica/WinAnsiEncoding，无法渲染 CJK**——若直接 `page.insert_text((72, 72), text, fontsize=12)`，CJK 字符会被替换成 `U+FFFD`，断言 `"第一页" in blocks[0].text` 必败。helper 必须先探测一个 CJK 字体（Noto Sans SC / PingFang / Noto Sans CJK），命中就把 `fontname` + `fontfile` 透传给 `insert_text`。**CI 容器（pgvector testcontainer）通常不装 CJK 字体**——这是已知风险，断言里不要让"字体失败"也变成测试失败（只让断言对象是真正提取出的字符）。
+
+另外测试样本字符数**不能**压线 `MIN_CHARS_PER_PAGE = 20`：3 页 PDF 的平均字符数必须 ≥ 20，否则会被扫描件检查误判。每个测试文本至少 25 个字符。
+
 ```python
+import os
+
 import fitz
 import pytest
 
 from app.parsers.base import ParseError
 from app.parsers.pdf import MIN_CHARS_PER_PAGE, parse_pdf
+
+# PyMuPDF 的默认字体无法渲染 CJK。helper 探测系统字体；都找不到就退化到默认，
+# 此时只有 ASCII 相关断言会受影响。
+_CJK_FONT_CANDIDATES = [
+    ("C:/Windows/Fonts/NotoSansSC-VF.ttf", "notosanssc"),
+    ("/System/Library/Fonts/PingFang.ttc", "pingfang"),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "notosanscjk"),
+    ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", "notosanscjk"),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "notosanscjk"),
+]
+_CJK_FONT = next(
+    ((path, name) for path, name in _CJK_FONT_CANDIDATES if os.path.exists(path)),
+    None,
+)
 
 
 def _make_pdf(pages: list[str]) -> bytes:
@@ -1704,14 +1724,23 @@ def _make_pdf(pages: list[str]) -> bytes:
     for text in pages:
         page = document.new_page()
         if text:
-            page.insert_text((72, 72), text, fontsize=12)
+            kwargs = {"fontsize": 12}
+            if _CJK_FONT is not None:
+                kwargs["fontname"] = _CJK_FONT[1]
+                kwargs["fontfile"] = _CJK_FONT[0]
+            page.insert_text((72, 72), text, **kwargs)
     data = document.tobytes()
     document.close()
     return data
 
 
 def test_page_numbers_start_at_one_and_follow_order():
-    data = _make_pdf(["第一页的内容足够长，用来通过文字量检测。", "第二页的内容也足够长，用来通过检测。"])
+    data = _make_pdf(
+        [
+            "第一页的内容足够长，用以确保通过文字量阈值的检测。",
+            "第二页的内容也足够长，用以确保通过文字量阈值的检测。",
+        ]
+    )
     blocks = parse_pdf(data)
 
     assert [b.page_no for b in blocks] == [1, 2]
@@ -1720,12 +1749,18 @@ def test_page_numbers_start_at_one_and_follow_order():
 
 
 def test_pdf_has_no_heading_path():
-    blocks = parse_pdf(_make_pdf(["正文内容足够长，不会被当成扫描件处理。"]))
+    blocks = parse_pdf(_make_pdf(["正文内容足够长，用以确保不会因为字符数过低而被当成扫描件处理。"]))
     assert blocks[0].heading_path == ""
 
 
 def test_blank_pages_are_skipped_but_do_not_shift_numbering():
-    data = _make_pdf(["第一页内容足够长，用来通过文字量检测。", "", "第三页内容足够长，用来通过检测。"])
+    data = _make_pdf(
+        [
+            "第一页内容足够长足够长，用以确保通过文字量阈值的检测，请确认。",
+            "",
+            "第三页内容足够长足够长，用以确保通过文字量阈值的检测，请确认。",
+        ]
+    )
     blocks = parse_pdf(data)
     # 空页不产出 block，但页码仍是它在 PDF 里的真实页码
     assert [b.page_no for b in blocks] == [1, 3]
