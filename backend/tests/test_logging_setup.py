@@ -4,7 +4,7 @@ import logging
 import pytest
 
 from app.config import settings
-from app.logging_setup import JsonFormatter, log_event, step_timer
+from app.logging_setup import JsonFormatter, configure_logging, log_event, step_timer
 
 
 def _make_record(**fields) -> logging.LogRecord:
@@ -76,3 +76,33 @@ def test_step_timer_logs_error_and_reraises(caplog):
     record = caplog.records[-1]
     assert record.levelno == logging.ERROR
     assert record.fields["error"] == "坏文件"
+
+
+def test_configure_logging_is_idempotent():
+    """configure_logging 必须幂等：重复调用不会让 root 上的 handler 翻倍。
+
+    本测试不依赖模块的 `_configured` 内部 flag——那个状态会被 pytest 的
+    caplog fixture 在某些路径上重置，断言它容易脆。重点观察外部可观测的
+    副作用：root logger 的 handler 数量。
+    """
+    import logging
+
+    saved = logging.getLogger().handlers.copy()
+
+    try:
+        # 第一次 configure_logging 在本进程内可能 +0（之前的测试已配置）
+        # 也可能 +1（被重置过）。从这之后起，**后续 N 次**调用不应该让
+        # handler 数再变化——这是幂等真正该保住的属性
+        configure_logging()
+        after_first = len(logging.getLogger().handlers)
+
+        for _ in range(10):
+            configure_logging()
+
+        assert len(logging.getLogger().handlers) == after_first, (
+            "configure_logging 重复调用让 handler 翻倍，不是幂等的"
+        )
+    finally:
+        for handler in logging.getLogger().handlers:
+            if handler not in saved:
+                logging.getLogger().removeHandler(handler)
