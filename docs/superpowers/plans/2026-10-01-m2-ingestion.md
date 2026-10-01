@@ -3135,7 +3135,9 @@ async def test_text_document_becomes_ready_with_chunks(session, session_factory,
         ).all()
     assert len(chunks) == refreshed.chunk_count
     assert [c.chunk_index for c in chunks] == list(range(len(chunks)))
-    assert chunks[0].heading_path == "配置说明"
+    # chunk[0] 是"部署手册"之前的裸文本（heading=None），chunk[1] 才在"配置说明"之下
+    assert chunks[0].heading_path is None
+    assert chunks[1].heading_path == "配置说明"
 
 
 async def test_vectors_land_in_the_collection(session, session_factory, deps, store):
