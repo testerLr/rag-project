@@ -15,6 +15,7 @@ from langchain_core.documents import Document as LCDocument
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import PGVector
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.services.embedding import Embedder
@@ -116,8 +117,10 @@ class VectorStore:
                     _DELETE_DOCUMENT_VECTORS,
                     {"name": collection_name(kb_id), "document_id": str(document_id)},
                 )
-            except Exception:
-                # langchain 的两张表还没建（该库一份文档都没成功摄取过），视为空操作
+            except ProgrammingError:
+                # langchain 的两张表还没建（该库一份文档都没成功摄取过），
+                # `relation "langchain_pg_embedding" does not exist` 包成 ProgrammingError，
+                # 视为空操作。连接断开等 OperationalError 不在这里——继续传播
                 return
 
     async def drop_collection(self, kb_id: uuid.UUID) -> None:
@@ -127,7 +130,7 @@ class VectorStore:
             try:
                 await conn.execute(_DELETE_COLLECTION_VECTORS, {"name": name})
                 await conn.execute(_DELETE_COLLECTION_ROW, {"name": name})
-            except Exception:
+            except ProgrammingError:
                 return
 
     async def search(
