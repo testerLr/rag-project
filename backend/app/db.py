@@ -11,3 +11,8 @@ SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
     async with SessionFactory() as session:
         yield session
+
+
+from app.models.base import Base  # noqa: E402  实际定义在 models/base.py
+
+__all__ = ["Base", "SessionFactory", "engine", "get_session"]
