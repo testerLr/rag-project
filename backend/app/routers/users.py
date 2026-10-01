@@ -2,6 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -41,7 +42,17 @@ async def create_user(
         role=payload.role,
     )
     session.add(user)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # 并发兜底：两个请求可能同时通过上面的预检查，随后由唯一约束在这里抛出
+        # IntegrityError。回滚会话并返回与预检查完全相同的 409，避免泄漏成 500。
+        # 勿删：它专为预检查与提交之间的竞态窗口而存在，常规路径走不到这里。
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"用户名 {payload.username} 已存在",
+        )
     await session.refresh(user)
     return user
 

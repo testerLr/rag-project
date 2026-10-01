@@ -1,5 +1,31 @@
+import pytest
+
+
 async def test_list_users_requires_admin(client, user_headers):
     response = await client.get("/api/users", headers=user_headers)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "该操作需要管理员权限"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        (
+            "POST",
+            "/api/users",
+            {"username": "x", "password": "x-pw-123456", "role": "user"},
+        ),
+        (
+            "PATCH",
+            "/api/users/00000000-0000-0000-0000-000000000000",
+            {"role": "admin"},
+        ),
+    ],
+)
+async def test_write_routes_require_admin(client, user_headers, method, path, body):
+    # 该用例存在的原因：POST/PATCH 也必须拒绝普通用户，否则漏挂 AdminUser 依赖不会被发现
+    response = await client.request(method, path, headers=user_headers, json=body)
 
     assert response.status_code == 403
     assert response.json()["detail"] == "该操作需要管理员权限"
