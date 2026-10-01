@@ -1,6 +1,6 @@
 """PDF 解析（PyMuPDF / fitz）。
 
-**逐页一个 block**，页码天然准确——这正是选它而不选 Docling的收益之一。
+**逐页一个 block**，页码天然准确——这正是选它而不选 Docling 的收益之一。
 代价是版面还原度：多栏排版和表格会按 PyMuPDF 的阅读顺序直觉打乱，
 复杂版面的解析质量明显低于 Docling（设计文档 6.2 的取舍说明）。
 真证明质量不够时，加一个 parsers/pdf_docling.py 实现同一个 Block 契约即可，

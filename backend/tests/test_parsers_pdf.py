@@ -10,8 +10,14 @@ from app.parsers.pdf import MIN_CHARS_PER_PAGE, parse_pdf
 # 测试断言依赖中文提取出来，因此 helper 必须显式指定一个 CJK 字体。
 # Noto Sans SC 在 win/mac/linux 主流发行版都有同名文件；找不到时跳过字体参数，
 # 此时只有 ASCII 能正确提取（不影响断言"该 PDF 没有提取到任何文字内容"等场景）。
+#
+# **CI 缓解（不在本任务做）：** pgvector testcontainer 默认不带 CJK 字体，
+# CI 上 helper 会退化到 helv，"中文子串"断言可能挂。后续 Task 应二选一：
+#   (a) test 镜像装 fonts-noto-cjk
+#   (b) helper 打包一份 Noto Sans CJK OTF 到 backend/tests/fixtures/
 _CJK_FONT_CANDIDATES = [
     ("C:/Windows/Fonts/NotoSansSC-VF.ttf", "notosanssc"),
+    ("C:/Windows/Fonts/msyh.ttc", "microsoftyahei"),  # Windows 11 默认
     ("/System/Library/Fonts/PingFang.ttc", "pingfang"),
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "notosanscjk"),
     ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", "notosanscjk"),

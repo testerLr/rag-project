@@ -1706,8 +1706,14 @@ from app.parsers.pdf import MIN_CHARS_PER_PAGE, parse_pdf
 
 # PyMuPDF 的默认字体无法渲染 CJK。helper 探测系统字体；都找不到就退化到默认，
 # 此时只有 ASCII 相关断言会受影响。
+#
+# **CI 缓解（不在本任务做）：** pgvector testcontainer 默认不带 CJK 字体，
+# CI 上 helper 会退化到 helv，"中文子串"断言可能挂。后续 Task 应二选一：
+#   (a) test 镜像装 fonts-noto-cjk
+#   (b) helper 打包一份 Noto Sans CJK OTF 到 backend/tests/fixtures/
 _CJK_FONT_CANDIDATES = [
     ("C:/Windows/Fonts/NotoSansSC-VF.ttf", "notosanssc"),
+    ("C:/Windows/Fonts/msyh.ttc", "microsoftyahei"),  # Windows 11 默认
     ("/System/Library/Fonts/PingFang.ttc", "pingfang"),
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "notosanscjk"),
     ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", "notosanscjk"),
