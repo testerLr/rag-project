@@ -1561,8 +1561,9 @@ def test_empty_paragraphs_are_dropped():
 
 
 def test_corrupt_file_raises_a_human_readable_error():
+    # 不能用 b"这不是一个 docx"：bytes literal 不接受非 ASCII，编译期 SyntaxError
     with pytest.raises(ParseError) as excinfo:
-        parse_docx(b"这不是一个 docx")
+        parse_docx("这不是一个 docx".encode())
     # 前端会原样展示，必须是中文人话
     assert "docx" in str(excinfo.value)
 
@@ -1588,6 +1589,7 @@ python-docx 能给出段落和它的样式，标题层级就藏在样式里。
 按标题切段，与 parse_text 的行为对齐——下游不需要知道文档来自哪种格式。
 """
 
+import zipfile
 from io import BytesIO
 
 from docx import Document as DocxDocument
@@ -1602,7 +1604,10 @@ MAX_HEADING_LEVEL = 6
 def parse_docx(data: bytes) -> list[Block]:
     try:
         document = DocxDocument(BytesIO(data))
-    except (PackageNotFoundError, ValueError, KeyError) as exc:
+    # 精确白名单。python-docx 1.2.0 把损坏文件从底层 zipfile 直接抛 BadZipFile，
+    # 包不到 PackageNotFoundError——这就是为什么捕获范围必须显式列出全部四种。
+    # 不允许改成 except Exception:——会让 docx 的真正 bug 静默
+    except (PackageNotFoundError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         raise ParseError("该文件不是有效的 .docx 文档，可能已损坏或其实是 .doc 旧格式") from exc
 
     blocks: list[Block] = []
