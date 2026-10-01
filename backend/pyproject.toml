@@ -35,3 +35,10 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+# setuptools 84 把"flat-layout 多顶层包"从警告升级为硬错误。
+# 没有这一段，干净 venv 上的 `pip install -e ".[dev]"` 会直接挂掉。
+# include 显式列出比 packages.find 后缀更稳：alembic 目录也是顶层包。
+[tool.setuptools.packages.find]
+include = ["app*", "alembic*"]
+namespaces = false
