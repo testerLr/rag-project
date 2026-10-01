@@ -40,6 +40,14 @@ export function extractErrorMessage(error: unknown): string {
     if (typeof detail === 'string' && detail.length > 0) {
       return detail
     }
+    // FastAPI 的 422 校验错误把 detail 返回成数组：[{ msg, type, loc }, ...]。
+    // 取第一项的 msg 作为提示，否则会丢掉具体原因、退化成兜底文案。
+    if (Array.isArray(detail)) {
+      const first = detail[0]
+      if (first && typeof first.msg === 'string' && first.msg.length > 0) {
+        return first.msg
+      }
+    }
     if (!error.response) {
       return '无法连接到服务器，请检查网络'
     }

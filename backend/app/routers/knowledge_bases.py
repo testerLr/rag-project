@@ -96,21 +96,28 @@ async def update_knowledge_base(
 ) -> KnowledgeBase:
     kb = await _get_or_404(session, kb_id)
 
-    if payload.name is not None and payload.name != kb.name:
+    # 以“客户端是否包含该键”而非“值是否为 None”判断意图：
+    # 显式传 description: null 代表清空，必须落库；省略该键才是不改动。
+    fields = payload.model_fields_set
+
+    # name 是 NOT NULL 列：显式 null 不构成改名，忽略。
+    if "name" in fields and payload.name is not None and payload.name != kb.name:
         await _assert_name_available(session, payload.name, exclude_id=kb.id)
         kb.name = payload.name
 
-    if payload.description is not None:
+    # description 可空：显式 null 表示清空。
+    if "description" in fields:
         kb.description = payload.description
 
     try:
         await session.commit()
     except IntegrityError:
         # 并发兜底：同 create，改名同样可能撞上 name 唯一约束。
+        # 用 kb.name（上面刚赋值的实际名称）而非 payload.name，后者在纯描述更新时为 None。
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"知识库 {payload.name} 已存在",
+            detail=f"知识库 {kb.name} 已存在",
         )
     await session.refresh(kb)
     return kb

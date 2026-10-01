@@ -1,4 +1,5 @@
 from functools import lru_cache
+from urllib.parse import quote
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -32,8 +33,11 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
+        # 密码需做 URL 编码：含 @ : / 等字符时若不编码会拼出畸形 DSN，
+        # 且只在真正连接时才暴露，排查成本高。
+        password = quote(self.postgres_password, safe="")
         return (
-            f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
+            f"postgresql+asyncpg://{self.postgres_user}:{password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 

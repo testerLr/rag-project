@@ -11,22 +11,41 @@ logger = logging.getLogger(__name__)
 
 
 async def ensure_admin_user() -> None:
-    """首次启动时创建管理员。已存在任何管理员则跳过。"""
+    """确保配置的管理员账号存在且具备管理员角色。
+
+    以“用户名”为准做幂等修复，而不是盲插：若同名用户已存在，直接 INSERT 会撞上
+    users.username 唯一索引，IntegrityError 未捕获会让 uvicorn 启动失败，
+    且只能靠手工改库才能恢复（正是“最后一个管理员被降级”后可能出现的状态）。
+    本系统没有自助注册——用户只能由管理员创建——所以把已存在的同名账号就地提升为
+    管理员是一条安全的修复路径，不是提权入口。
+    """
     async with SessionFactory() as session:
         existing = await session.scalar(
-            select(User).where(User.role == UserRole.ADMIN.value).limit(1)
+            select(User).where(User.username == settings.admin_username)
         )
-        if existing is not None:
+
+        if existing is None:
+            session.add(
+                User(
+                    username=settings.admin_username,
+                    password_hash=hash_password(settings.admin_password),
+                    role=UserRole.ADMIN.value,
+                )
+            )
+            await session.commit()
+            logger.warning(
+                "已创建初始管理员账号 %s，请立刻修改密码", settings.admin_username
+            )
             return
 
-        session.add(
-            User(
-                username=settings.admin_username,
-                password_hash=hash_password(settings.admin_password),
-                role=UserRole.ADMIN.value,
+        if existing.role != UserRole.ADMIN.value:
+            # 同名账号存在但不是管理员：就地提升，避免唯一索引冲突导致启动失败。
+            existing.role = UserRole.ADMIN.value
+            await session.commit()
+            logger.warning(
+                "用户 %s 已存在但不是管理员，已提升为管理员以恢复管理入口",
+                settings.admin_username,
             )
-        )
-        await session.commit()
-        logger.warning(
-            "已创建初始管理员账号 %s，请立刻修改密码", settings.admin_username
-        )
+            return
+
+        # 已经是管理员：幂等，无需任何操作。

@@ -24,6 +24,14 @@ def test_hash_password_same_input_gives_different_hashes():
     assert hash_password("same-pw") != hash_password("same-pw")
 
 
+def test_verify_password_with_malformed_hash_returns_false():
+    # 存储的哈希损坏时不能抛异常，否则登录接口会从 401 变成 500。
+    assert verify_password("anything", "not-a-hash") is False
+    assert verify_password("anything", "") is False
+    assert verify_password("anything", "$2b$12$invalid") is False
+    assert verify_password("anything", "argon2$") is False
+
+
 def test_access_token_roundtrip():
     token = create_access_token("user-123")
 

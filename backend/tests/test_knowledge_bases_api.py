@@ -89,6 +89,44 @@ async def test_patch_kb_renames_it(client, admin_headers):
     assert response.json()["name"] == "新名字"
 
 
+async def test_patch_kb_clears_description(client, admin_headers):
+    # 显式传 description: null 表示清空，必须真正落库（否则 UI 报成功但旧描述仍在）
+    created = await client.post(
+        "/api/kbs",
+        headers=admin_headers,
+        json={"name": "清空描述", "description": "原有描述"},
+    )
+    kb_id = created.json()["id"]
+
+    response = await client.patch(
+        f"/api/kbs/{kb_id}", headers=admin_headers, json={"description": None}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["description"] is None
+
+    # 再取一次，确认清空已持久化而不只是本次响应里省略
+    fetched = await client.get(f"/api/kbs/{kb_id}", headers=admin_headers)
+    assert fetched.json()["description"] is None
+
+
+async def test_patch_kb_omitting_description_keeps_it(client, admin_headers):
+    # 省略该键与显式 null 语义不同：省略必须保留原值
+    created = await client.post(
+        "/api/kbs",
+        headers=admin_headers,
+        json={"name": "保留描述", "description": "保留我"},
+    )
+    kb_id = created.json()["id"]
+
+    response = await client.patch(
+        f"/api/kbs/{kb_id}", headers=admin_headers, json={"name": "改名保留描述"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["description"] == "保留我"
+
+
 async def test_delete_kb_removes_it(client, admin_headers):
     created = await client.post("/api/kbs", headers=admin_headers, json={"name": "待删除"})
     kb_id = created.json()["id"]

@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 from pwdlib import PasswordHash
+from pwdlib.exceptions import UnknownHashError
 
 from app.config import settings
 
@@ -13,7 +14,13 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, hashed: str) -> bool:
-    return _password_hash.verify(password, hashed)
+    # 存储层里的哈希若损坏（遗留格式、手工改库等），pwdlib 会抛 UnknownHashError。
+    # 这里把它折算成一次普通的认证失败（False → 登录接口返回 401），
+    # 而不是让异常冒泡把登录变成 500。只捕获这一种异常，不吞掉其他错误。
+    try:
+        return _password_hash.verify(password, hashed)
+    except UnknownHashError:
+        return False
 
 
 def create_access_token(subject: str) -> str:

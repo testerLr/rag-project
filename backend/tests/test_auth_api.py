@@ -1,6 +1,3 @@
-from app.seed import ensure_admin_user
-
-
 async def test_login_with_correct_credentials_returns_token(client, admin_headers):
     # admin_headers 夹具本身断言了登录返回 200，这里验证 token 可用
     response = await client.get("/api/auth/me", headers=admin_headers)

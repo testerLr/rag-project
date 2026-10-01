@@ -120,3 +120,54 @@ async def test_admin_cannot_deactivate_self(client, admin_headers):
 
     assert response.status_code == 400
     assert response.json()["detail"] == "不能停用当前登录的账号"
+
+
+async def test_cannot_demote_last_admin(client, admin_headers):
+    # 默认部署只有一个管理员：降级它会留下零管理员，系统再也无法建用户/知识库
+    me = await client.get("/api/auth/me", headers=admin_headers)
+
+    response = await client.patch(
+        f"/api/users/{me.json()['id']}", headers=admin_headers, json={"role": "user"}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "不能移除最后一个管理员"
+
+
+async def test_can_demote_admin_when_another_admin_remains(client, admin_headers):
+    # 守卫不能误伤：还有第二个管理员时，降级第一个应放行
+    other = await client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={"username": "admin2", "password": "admin2-pw-123", "role": "admin"},
+    )
+    assert other.status_code == 201, other.text
+
+    me = await client.get("/api/auth/me", headers=admin_headers)
+    response = await client.patch(
+        f"/api/users/{me.json()['id']}", headers=admin_headers, json={"role": "user"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "user"
+
+
+async def test_cannot_demote_last_admin_when_other_admin_inactive(client, admin_headers):
+    # 被停用的管理员不计入“在职管理员”，它兜不住系统
+    created = await client.post(
+        "/api/users",
+        headers=admin_headers,
+        json={"username": "admin3", "password": "admin3-pw-123", "role": "admin"},
+    )
+    other_id = created.json()["id"]
+    await client.patch(
+        f"/api/users/{other_id}", headers=admin_headers, json={"is_active": False}
+    )
+
+    me = await client.get("/api/auth/me", headers=admin_headers)
+    response = await client.patch(
+        f"/api/users/{me.json()['id']}", headers=admin_headers, json={"role": "user"}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "不能移除最后一个管理员"

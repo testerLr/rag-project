@@ -4,8 +4,9 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 try:
     from testcontainers.community.postgres import PostgresContainer
-except ImportError:  # testcontainers < 4.x：community 子包尚不存在
-    # pyproject.toml 声明的版本下限早于 community 命名空间，回退到旧导入路径
+except ModuleNotFoundError:  # testcontainers < 4.x：community 子包尚不存在
+    # pyproject.toml 声明的版本下限早于 community 命名空间，回退到旧导入路径。
+    # 只捕获 ModuleNotFoundError：若 community 子包自身导入失败，应暴露而非被掩盖。
     from testcontainers.postgres import PostgresContainer
 
 from app.db import get_session
@@ -58,7 +59,8 @@ async def client(session_factory):
     app.dependency_overrides[get_session] = _override_get_session
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
-    app.dependency_overrides.clear()
+    # 只移除本夹具注册的覆盖，避免误清其他夹具设置的 dependency_overrides。
+    app.dependency_overrides.pop(get_session, None)
 
 
 async def _create_user(session, username: str, password: str, role: str) -> User:
