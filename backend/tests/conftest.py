@@ -2,7 +2,11 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from testcontainers.community.postgres import PostgresContainer
+try:
+    from testcontainers.community.postgres import PostgresContainer
+except ImportError:  # testcontainers < 4.x：community 子包尚不存在
+    # pyproject.toml 声明的版本下限早于 community 命名空间，回退到旧导入路径
+    from testcontainers.postgres import PostgresContainer
 
 from app.db import get_session
 from app.main import app

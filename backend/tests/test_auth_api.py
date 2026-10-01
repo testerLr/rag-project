@@ -51,6 +51,29 @@ async def test_login_with_inactive_user_returns_403(client, session, admin_heade
     assert response.json()["detail"] == "该账号已被停用"
 
 
+async def test_login_with_inactive_user_and_wrong_password_returns_401(client, session):
+    from app.models import User, UserRole
+    from app.security import hash_password
+
+    session.add(
+        User(
+            username="disabled2",
+            password_hash=hash_password("disabled-pw"),
+            role=UserRole.USER.value,
+            is_active=False,
+        )
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/api/auth/login", json={"username": "disabled2", "password": "wrong-password"}
+    )
+
+    # 密码错误时不能因账号被停用而返回 403，否则会泄露该账号存在的事实
+    assert response.status_code == 401
+    assert response.json()["detail"] == "用户名或密码错误"
+
+
 async def test_me_without_token_returns_401(client):
     response = await client.get("/api/auth/me")
 
