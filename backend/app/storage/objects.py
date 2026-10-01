@@ -77,6 +77,10 @@ class FileSystemObjectStore:
             pass
 
     async def delete_prefix(self, prefix: str) -> None:
+        # 空 prefix 会递归删整个 root——直接拒绝。这是 Protocol 公共方法，
+        # 任何调用方都能触发，地雷级别
+        if not prefix:
+            raise StorageError("prefix 不能为空")
         # 前缀匹配：删除 root 下所有以 prefix 开头的条目
         # 路径需要是安全的：prefix 不能含 ..
         if ".." in prefix.split("/"):
@@ -107,3 +111,4 @@ class FileSystemObjectStore:
 
 def build_object_store() -> FileSystemObjectStore:
     return FileSystemObjectStore(root=settings.storage_root)
+
