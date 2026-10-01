@@ -29,7 +29,3 @@ def test_allowed_extensions_is_a_normalized_set():
 def test_stale_task_minutes_allows_progress():
     # 比一次正常摄取还短的超时会反复重投正在跑的文档
     assert settings.stale_task_minutes >= 5
-
-
-def test_minio_bucket_is_not_empty():
-    assert settings.minio_document_bucket.strip() != ""

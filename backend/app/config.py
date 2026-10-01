@@ -51,13 +51,10 @@ class Settings(BaseSettings):
     # 留空则复用 embedding_api_key（当前同一账号）
     rerank_api_key: str | None = None
 
-    # ---- 对象存储（MinIO）。原始文档必须存档，见设计文档 4.3 ----
-    minio_endpoint: str = "localhost:9000"
-    minio_access_key: str = "minioadmin"
-    minio_secret_key: str = "minioadmin"
-    minio_document_bucket: str = "rag-documents"
-    # 生产走 HTTPS 时改 true。本地/内网部署默认关闭。
-    minio_secure: bool = False
+    # ---- 对象存储（本地文件系统）----
+    # 原 PDF 存进 storage_root 下的 {kb_id}/{document_id}/{filename}。
+    # 未来要迁 S3 时加 S3ObjectStore 实现、配 env 选。
+    storage_root: str = "./var/lib/rag/documents"
 
     # ---- 上传 ----
     # 单文件大小上限。路由层在读流时分块检查，超了直接 413。

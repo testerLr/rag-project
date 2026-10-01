@@ -37,10 +37,6 @@ async def ingest_document(ctx: dict, document_id: str) -> None:
 async def startup(ctx: dict) -> None:
     configure_logging()
 
-    # bucket 不存在就建。不做的话第一次上传会以一个看不懂的 S3 错误失败
-    store = get_object_store()
-    await store.ensure_bucket()
-
     if ctx.get("redis") is not None:
         stale = await requeue_stale_documents(SessionFactory)
         for document_id in stale:

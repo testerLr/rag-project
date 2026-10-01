@@ -1,20 +1,16 @@
-"""MinIO 对象存储。
+"""对象存储。
 
 原始文件必须存档：换切片策略、换嵌入模型、解析逻辑修 bug 之后都要能拿原文件重跑，
 没有存档就只能让用户重新上传一遍（设计文档 4.3）。
 
-minio 的 Python SDK 是同步的，全部调用经 asyncio.to_thread 扔进线程池——
-直接调会把 worker 的事件循环卡住，摄取期间 API 一起变慢。
+当前用本地文件系统实现。MinIO 客户端是同步的——没了之后文件系统直接 write/read，
+省掉 asyncio.to_thread 的线程池开销，也省掉一个中间件。
 """
 
-import asyncio
-import io
+import os
 import uuid
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Protocol
-
-from minio import Minio
-from minio.error import S3Error
 
 from app.config import settings
 
@@ -40,94 +36,74 @@ def build_object_key(kb_id: uuid.UUID, document_id: uuid.UUID, filename: str) ->
     return f"{kb_id}/{document_id}/{safe or 'unnamed'}"
 
 
-class MinioObjectStore:
-    def __init__(
-        self,
-        *,
-        endpoint: str,
-        access_key: str,
-        secret_key: str,
-        bucket: str,
-        secure: bool = False,
-    ) -> None:
-        if not bucket.strip():
-            raise ValueError("bucket 不能为空")
-        self._client = Minio(
-            endpoint,
-            access_key=access_key,
-            secret_key=secret_key,
-            secure=secure,
-        )
-        self._bucket = bucket
+class FileSystemObjectStore:
+    """把原 PDF 存进本地磁盘，键布局 `{kb_id}/{document_id}/{filename}`。
 
-    async def ensure_bucket(self) -> None:
-        """启动时调一次。bucket 不存在就建，已存在则不动。"""
+    比 MinIO 简单的部分是：没有 bucket 概念、没有网络调用、同步写盘即同步成功。
+    复杂一点：Future，如果以后要分阶段上 S3 / 多实例 backend ——
+    本地 Markdown 的路径就是重新迁移的麻烦，但单 dev / 单机生产足够用。
+    """
 
-        def _ensure() -> None:
-            if not self._client.bucket_exists(self._bucket):
-                self._client.make_bucket(self._bucket)
+    def __init__(self, *, root: str) -> None:
+        self._root = Path(root)
+        self._root.mkdir(parents=True, exist_ok=True)
 
-        try:
-            await asyncio.to_thread(_ensure)
-        except S3Error as exc:
-            raise StorageError(f"对象存储不可用：{exc}") from exc
+    def _resolve(self, key: str) -> Path:
+        # 防 path traversal：拒绝 ../ 跳出 root 的 key
+        resolved = (self._root / key).resolve()
+        root_resolved = self._root.resolve()
+        if not str(resolved).startswith(str(root_resolved) + os.sep) and resolved != root_resolved:
+            raise StorageError(f"非法 key：{key}")
+        return resolved
 
     async def put(self, key: str, data: bytes, *, content_type: str | None = None) -> None:
-        def _put() -> None:
-            self._client.put_object(
-                self._bucket,
-                key,
-                io.BytesIO(data),
-                length=len(data),
-                content_type=content_type or "application/octet-stream",
-            )
-
-        try:
-            await asyncio.to_thread(_put)
-        except S3Error as exc:
-            raise StorageError(f"保存原始文件失败：{exc}") from exc
+        path = self._resolve(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
 
     async def get(self, key: str) -> bytes:
-        def _get() -> bytes:
-            response = self._client.get_object(self._bucket, key)
-            try:
-                return response.read()
-            finally:
-                response.close()
-                response.release_conn()
-
+        path = self._resolve(key)
         try:
-            return await asyncio.to_thread(_get)
-        except S3Error as exc:
-            raise StorageError(f"读取原始文件失败：{exc}") from exc
+            return path.read_bytes()
+        except FileNotFoundError as exc:
+            raise StorageError(f"文件不存在：{key}") from exc
 
     async def delete(self, key: str) -> None:
-        def _delete() -> None:
-            self._client.remove_object(self._bucket, key)
-
+        path = self._resolve(key)
         try:
-            await asyncio.to_thread(_delete)
-        except S3Error as exc:
-            raise StorageError(f"删除原始文件失败：{exc}") from exc
+            path.unlink()
+        except FileNotFoundError:
+            # 与 MinIO 行为一致：删除不存在的内容静默成功
+            pass
 
     async def delete_prefix(self, prefix: str) -> None:
-        """删除某个前缀下的全部对象。删知识库时用，前缀是 `{kb_id}/`。"""
+        # 前缀匹配：删除 root 下所有以 prefix 开头的条目
+        # 路径需要是安全的：prefix 不能含 ..
+        if ".." in prefix.split("/"):
+            raise StorageError(f"非法 prefix：{prefix}")
+        root_resolved = self._root.resolve()
+        target = (root_resolved / prefix).resolve()
+        # 必须仍在 root 下面
+        if not str(target).startswith(str(root_resolved) + os.sep):
+            return  # prefix 在 root 之外，无操作
+        if target.is_dir():
+            for child in target.rglob("*"):
+                if child.is_file():
+                    child.unlink()
+            # 删完文件后删空目录（包括 target 自己）
+            for child in sorted(target.rglob("*"), reverse=True):
+                if child.is_dir():
+                    try:
+                        child.rmdir()
+                    except OSError:
+                        pass
+            try:
+                target.rmdir()
+            except OSError:
+                pass
+        elif target.is_file():
+            target.unlink()
 
-        def _delete_prefix() -> None:
-            for obj in self._client.list_objects(self._bucket, prefix=prefix, recursive=True):
-                self._client.remove_object(self._bucket, obj.object_name)
 
-        try:
-            await asyncio.to_thread(_delete_prefix)
-        except S3Error as exc:
-            raise StorageError(f"删除原始文件失败：{exc}") from exc
-
-
-def build_object_store() -> MinioObjectStore:
-    return MinioObjectStore(
-        endpoint=settings.minio_endpoint,
-        access_key=settings.minio_access_key,
-        secret_key=settings.minio_secret_key,
-        bucket=settings.minio_document_bucket,
-        secure=settings.minio_secure,
-    )
+def build_object_store() -> FileSystemObjectStore:
+    return FileSystemObjectStore(root=settings.storage_root)
