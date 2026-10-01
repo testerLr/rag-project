@@ -32,3 +32,34 @@ export interface KnowledgeBaseUpdatePayload {
   name?: string
   description?: string | null
 }
+
+export type DocumentStatus =
+  | 'pending'
+  | 'parsing'
+  | 'chunking'
+  | 'embedding'
+  | 'ready'
+  | 'failed'
+
+export type DocumentSourceType = 'file' | 'url'
+
+export interface DocumentItem {
+  id: string
+  kb_id: string
+  name: string
+  source_type: DocumentSourceType
+  source_uri: string
+  mime_type: string | null
+  size_bytes: number
+  status: DocumentStatus
+  error_message: string | null
+  chunk_count: number
+  token_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface DocumentUrlPayload {
+  url: string
+  name?: string | null
+}

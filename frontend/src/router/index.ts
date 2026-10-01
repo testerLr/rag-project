@@ -22,6 +22,13 @@ const router = createRouter({
           name: 'kbs',
           component: () => import('@/views/KnowledgeBaseListView.vue'),
         },
+        {
+          path: 'kbs/:kbId/documents',
+          name: 'documents',
+          component: () => import('@/views/DocumentListView.vue'),
+          // 文档管理是管理员功能（设计文档第 10 节）
+          meta: { adminOnly: true },
+        },
       ],
     },
     {
@@ -52,6 +59,12 @@ router.beforeEach(async (to) => {
       auth.logout()
       return { name: 'login' }
     }
+  }
+
+  // 必须在 fetchMe 之后判：刷新页面时 store 是空的，此时 isAdmin 恒为 false，
+  // 会把管理员也挡在外面
+  if (to.meta.adminOnly === true && !auth.isAdmin) {
+    return { name: 'kbs' }
   }
   return true
 })

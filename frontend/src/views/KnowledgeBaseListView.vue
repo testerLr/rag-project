@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import { extractErrorMessage } from '@/api/client'
 import {
@@ -13,6 +14,11 @@ import { useAuthStore } from '@/stores/auth'
 import type { KnowledgeBase } from '@/types'
 
 const auth = useAuthStore()
+const router = useRouter()
+
+function openDocuments(item: KnowledgeBase): void {
+  router.push({ name: 'documents', params: { kbId: item.id } })
+}
 
 const items = ref<KnowledgeBase[]>([])
 const loading = ref(false)
@@ -120,8 +126,9 @@ onMounted(load)
           {{ new Date(row.created_at).toLocaleString('zh-CN') }}
         </template>
       </el-table-column>
-      <el-table-column v-if="auth.isAdmin" label="操作" width="150">
+      <el-table-column v-if="auth.isAdmin" label="操作" width="220">
         <template #default="{ row }">
+          <el-button link type="primary" @click="openDocuments(row)">文档</el-button>
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="danger" @click="remove(row)">删除</el-button>
         </template>
