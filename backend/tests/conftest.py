@@ -64,6 +64,10 @@ async def engine(database_url):
         # 偏偏迁移漂移测试仍然全过（它只比元数据，不建业务表），是最难查的那种组合。
         # 因此这里必须显式补上。
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        # 同上：这两张表不由我们的 Base 管理，drop_all 清不掉。
+        # 留着会让向量维度被上一次运行的残留锁死（见本步骤开头的说明）。
+        await conn.execute(text("DROP TABLE IF EXISTS langchain_pg_embedding"))
+        await conn.execute(text("DROP TABLE IF EXISTS langchain_pg_collection"))
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     yield eng
