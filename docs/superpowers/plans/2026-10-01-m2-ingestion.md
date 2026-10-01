@@ -1606,13 +1606,16 @@ def parse_docx(data: bytes) -> list[Block]:
         raise ParseError("该文件不是有效的 .docx 文档，可能已损坏或其实是 .doc 旧格式") from exc
 
     blocks: list[Block] = []
-    headings: list[str] = []
+    # 栈里同时记层级；与 parse_text 同样的修复（见 Task 5 commit `78dced9`）。
+    # 单存字符串 + `del headings[level - 1:]` 在首段就是 Heading 2 时会留残留
+    headings: list[tuple[int, str]] = []
     buffer: list[str] = []
 
     def flush() -> None:
         joined = "\n".join(buffer).strip()
         if joined:
-            blocks.append(Block(text=joined, heading_path=" / ".join(headings)))
+            path = " / ".join(text for _, text in headings)
+            blocks.append(Block(text=joined, heading_path=path))
         buffer.clear()
 
     for paragraph in document.paragraphs:
@@ -1626,8 +1629,9 @@ def parse_docx(data: bytes) -> list[Block]:
             continue
 
         flush()
-        del headings[level - 1 :]
-        headings.append(text)
+        while headings and headings[-1][0] >= level:
+            headings.pop()
+        headings.append((level, text))
 
     flush()
     return blocks
