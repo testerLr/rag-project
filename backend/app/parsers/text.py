@@ -18,13 +18,17 @@ def parse_text(data: bytes) -> list[Block]:
     text = data.decode("utf-8", errors="replace")
 
     blocks: list[Block] = []
-    headings: list[str] = []
+    # 栈里同时记层级，否则「首段就是 ## A → ## B」无法判断「A」该不该弹。
+    # 原版 `headings: list[str]` 加上 `del headings[level - 1:]` 在缺 level-1 锚点时
+    # 会留下 "A / B" 错误结果。
+    headings: list[tuple[int, str]] = []
     buffer: list[str] = []
 
     def flush() -> None:
         joined = "\n".join(buffer).strip()
         if joined:
-            blocks.append(Block(text=joined, heading_path=" / ".join(headings)))
+            path = " / ".join(text for _, text in headings)
+            blocks.append(Block(text=joined, heading_path=path))
         buffer.clear()
 
     for line in text.splitlines():
@@ -37,8 +41,9 @@ def parse_text(data: bytes) -> list[Block]:
         flush()
         level = len(match.group(1))
         # 同级或更深的标题一律弹掉，否则 "## A" 后面的 "## B" 会变成 "A / B"
-        del headings[level - 1 :]
-        headings.append(match.group(2).strip())
+        while headings and headings[-1][0] >= level:
+            headings.pop()
+        headings.append((level, match.group(2).strip()))
 
     flush()
     return blocks

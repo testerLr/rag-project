@@ -1371,13 +1371,17 @@ def parse_text(data: bytes) -> list[Block]:
     text = data.decode("utf-8", errors="replace")
 
     blocks: list[Block] = []
-    headings: list[str] = []
+    # 栈里同时记层级，否则「首段就是 ## A → ## B」无法判断「A」该不该弹。
+    # 单存字符串 + `del headings[level - 1:]` 在缺 level-1 锚点时会让 "A" 残留，
+    # 路径变成 "A / B"，与 test_sibling_heading_pops_the_stack 矛盾
+    headings: list[tuple[int, str]] = []
     buffer: list[str] = []
 
     def flush() -> None:
         joined = "\n".join(buffer).strip()
         if joined:
-            blocks.append(Block(text=joined, heading_path=" / ".join(headings)))
+            path = " / ".join(text for _, text in headings)
+            blocks.append(Block(text=joined, heading_path=path))
         buffer.clear()
 
     for line in text.splitlines():
@@ -1390,8 +1394,9 @@ def parse_text(data: bytes) -> list[Block]:
         flush()
         level = len(match.group(1))
         # 同级或更深的标题一律弹掉，否则 "## A" 后面的 "## B" 会变成 "A / B"
-        del headings[level - 1 :]
-        headings.append(match.group(2).strip())
+        while headings and headings[-1][0] >= level:
+            headings.pop()
+        headings.append((level, match.group(2).strip()))
 
     flush()
     return blocks
@@ -3659,10 +3664,12 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'app.providers'`
 
 每个 provider 都是 FastAPI 依赖，测试用 dependency_overrides 覆盖它们，
 不需要 MinIO / pgvector / Redis 中任何一样跑起来。
+
+**不要给这些工厂加缓存**——`dependency_overrides` 是按依赖对象身份匹配的，
+`@lru_cache` 会让单测拿不到夹具传进来的替身，结果是单测串成「假环境的真接口」。
 """
 
 import uuid
-from functools import lru_cache
 from typing import Protocol
 
 from fastapi import HTTPException, Request, status
@@ -3691,17 +3698,14 @@ class ArqTaskQueue:
         await self._pool.enqueue_job("ingest_document", str(document_id))
 
 
-@lru_cache
 def get_object_store() -> ObjectStore:
     return build_object_store()
 
 
-@lru_cache
 def get_embedder() -> Embedder:
     return EmbeddingClient()
 
 
-@lru_cache
 def get_vector_store() -> VectorStore:
     return VectorStore(engine, EmbeddingBridge(get_embedder()))
 
