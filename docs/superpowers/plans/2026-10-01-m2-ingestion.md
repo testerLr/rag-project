@@ -2042,7 +2042,7 @@ git commit -m "feat: trafilatura 网页正文抓取"
 
 ```python
 from app.parsers.base import Block
-from app.services.chunking import chunk_blocks, count_tokens
+from app.services.chunking import chunk_blocks
 
 
 def test_short_section_becomes_one_chunk():
@@ -3339,7 +3339,7 @@ from app.models import Chunk, Document, DocumentSourceType, DocumentStatus, Know
 from app.parsers import parser_for
 from app.parsers.base import Block, ParseError
 from app.parsers.url import fetch_url_text
-from app.services.chunking import chunk_blocks, count_tokens
+from app.services.chunking import chunk_blocks
 from app.services.embedding import Embedder, EmbeddingError
 from app.services.vector_store import VectorStore
 from app.storage.objects import ObjectStore, StorageError
