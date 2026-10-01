@@ -25,6 +25,15 @@ async def ensure_admin_user() -> None:
         )
 
         if existing is None:
+            # 配置的用户名没被占用，但这不代表该建号：若系统里已经有别的管理员，
+            # 就什么都不做。否则每次重启都会凭 settings.admin_password 造出一个
+            # 新的默认口令管理员——那是提权面，不是修复。
+            other_admin = await session.scalar(
+                select(User.id).where(User.role == UserRole.ADMIN.value).limit(1)
+            )
+            if other_admin is not None:
+                return
+
             session.add(
                 User(
                     username=settings.admin_username,
