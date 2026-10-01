@@ -1,6 +1,7 @@
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 try:
@@ -58,6 +59,11 @@ def database_url():
 async def engine(database_url):
     eng = create_async_engine(database_url)
     async with eng.begin() as conn:
+        # 测试建表走 `create_all`，不走 alembic，所以 0002 迁移里的 CREATE EXTENSION
+        # 在这里不会执行。M2 的 chunks 表带 vector 列，缺了扩展 create_all 会直接失败——
+        # 偏偏迁移漂移测试仍然全过（它只比元数据，不建业务表），是最难查的那种组合。
+        # 因此这里必须显式补上。
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     yield eng
