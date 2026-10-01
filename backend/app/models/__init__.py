@@ -5,11 +5,17 @@ Alembic 的 env.py 依赖这个模块被导入，才能通过 Base.metadata 发�
 """
 
 from app.models.base import Base, TimestampMixin, uuid_pk
+from app.models.chunk import Chunk
+from app.models.document import Document, DocumentSourceType, DocumentStatus
 from app.models.knowledge_base import KnowledgeBase
 from app.models.user import User, UserRole
 
 __all__ = [
     "Base",
+    "Chunk",
+    "Document",
+    "DocumentSourceType",
+    "DocumentStatus",
     "KnowledgeBase",
     "TimestampMixin",
     "User",
