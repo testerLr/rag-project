@@ -5,6 +5,12 @@
     "types": ["vite/client"],
     "allowArbitraryExtensions": true,
 
+    /* 与 vite.config.ts 的 resolve.alias 保持一致，否则 tsc/vue-tsc 解析不了 @/ 前缀。
+       不设 baseUrl：TS 7.0 起已废弃，paths 现在直接相对本文件解析。 */
+    "paths": {
+      "@/*": ["./src/*"]
+    },
+
     /* Linting */
     "noUnusedLocals": true,
     "noUnusedParameters": true,
