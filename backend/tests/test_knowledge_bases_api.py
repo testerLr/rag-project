@@ -1,3 +1,8 @@
+import pytest
+
+from app.config import settings
+
+
 async def test_any_logged_in_user_can_list_kbs(client, user_headers):
     response = await client.get("/api/kbs", headers=user_headers)
 
@@ -5,10 +10,17 @@ async def test_any_logged_in_user_can_list_kbs(client, user_headers):
     assert response.json() == []
 
 
-async def test_create_kb_requires_admin(client, user_headers):
-    response = await client.post(
-        "/api/kbs", headers=user_headers, json={"name": "产品文档"}
-    )
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/api/kbs", {"name": "产品文档"}),
+        ("PATCH", "/api/kbs/00000000-0000-0000-0000-000000000000", {"name": "改不动"}),
+        ("DELETE", "/api/kbs/00000000-0000-0000-0000-000000000000", None),
+    ],
+)
+async def test_write_routes_require_admin(client, user_headers, method, path, body):
+    # 该用例存在的原因：POST/PATCH/DELETE 也必须拒绝普通用户，否则漏挂 AdminUser 依赖不会被发现
+    response = await client.request(method, path, headers=user_headers, json=body)
 
     assert response.status_code == 403
     assert response.json()["detail"] == "该操作需要管理员权限"
@@ -26,8 +38,8 @@ async def test_create_kb_records_embedding_config(client, admin_headers):
     assert body["name"] == "产品文档"
     assert body["description"] == "对外产品说明"
     # 建库时必须固化嵌入模型和维度，检索时要靠它选对模型
-    assert body["embedding_model"]
-    assert isinstance(body["embedding_dim"], int)
+    assert body["embedding_model"] == settings.embedding_model
+    assert body["embedding_dim"] == settings.embedding_dim
 
 
 async def test_create_kb_with_duplicate_name_returns_409(client, admin_headers):
@@ -85,12 +97,3 @@ async def test_delete_kb_removes_it(client, admin_headers):
     assert deleted.status_code == 204
 
     assert (await client.get(f"/api/kbs/{kb_id}", headers=admin_headers)).status_code == 404
-
-
-async def test_delete_kb_requires_admin(client, admin_headers, user_headers):
-    created = await client.post("/api/kbs", headers=admin_headers, json={"name": "不能删"})
-    kb_id = created.json()["id"]
-
-    response = await client.delete(f"/api/kbs/{kb_id}", headers=user_headers)
-
-    assert response.status_code == 403
