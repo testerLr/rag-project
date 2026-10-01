@@ -51,6 +51,37 @@ class Settings(BaseSettings):
     # 留空则复用 embedding_api_key（当前同一账号）
     rerank_api_key: str | None = None
 
+    # ---- 对象存储（MinIO）。原始文档必须存档，见设计文档 4.3 ----
+    minio_endpoint: str = "localhost:9000"
+    minio_access_key: str = "minioadmin"
+    minio_secret_key: str = "minioadmin"
+    minio_document_bucket: str = "rag-documents"
+    # 生产走 HTTPS 时改 true。本地/内网部署默认关闭。
+    minio_secure: bool = False
+
+    # ---- 上传 ----
+    max_upload_mb: int = 50
+    # 逗号分隔。用字符串而不是 list[int]，因为 pydantic-settings 解析
+    # list 类型的环境变量时要求 JSON 语法，写成 ".pdf,.docx" 会直接报错。
+    allowed_extensions: str = ".pdf,.docx,.doc,.md,.txt,.markdown"
+
+    # ---- 切片 ----
+    chunk_size: int = 800
+    chunk_overlap: int = 120
+
+    # ---- Worker ----
+    worker_concurrency: int = 2
+    # 见 app/services/ingestion.py 顶部的说明：摄取失败一律落库标记，
+    # 不靠 arq 重投，所以这里默认 1。
+    task_max_retries: int = 1
+    # worker 启动时把卡在中间态超过这个分钟数的文档重新投递
+    stale_task_minutes: int = 15
+
+    # ---- 日志 ----
+    log_level: str = "INFO"
+    # 置 false 后日志只记计数与耗时，不打正文
+    log_include_content: bool = True
+
     # 仅测试使用。设了它，tests/conftest.py 就直接连这个库，不再起 testcontainers
     # 容器——用于「开发机没有 Docker，中间件部署在别的机器上」的场景。
     # 必须是专用测试库：这些测试每个用例都会 drop_all + create_all。
@@ -61,6 +92,13 @@ class Settings(BaseSettings):
         # 重排与嵌入目前是同一个阿里云账号，共用一把 key。
         # 将来若拆到不同账号，填 RERANK_API_KEY 即可，不用改代码。
         return self.rerank_api_key or self.embedding_api_key
+
+    @property
+    def allowed_extension_set(self) -> frozenset[str]:
+        # 统一小写带点。上传校验前先把文件名后缀 lower() 再查这个集合。
+        return frozenset(
+            ext.strip().lower() for ext in self.allowed_extensions.split(",") if ext.strip()
+        )
 
     @property
     def database_url(self) -> str:
