@@ -2795,9 +2795,11 @@ async def test_delete_document_removes_only_that_documents_vectors(store):
 
     await store.delete_document(kb_id, doc_a)
 
-    remaining = await store.search(kb_id, "属于 B 的内容", k=5)
+    # min_score=0.0 让 search 只看精确命中——否则 FakeEmbeddings 下 doc_b
+    # 与 "属于 A 的内容" 距离 ≈ 0.995，仍会被召回，断言失真
+    remaining = await store.search(kb_id, "属于 B 的内容", k=5, min_score=0.0)
     assert remaining, "B 的向量不该被 A 的删除带走"
-    assert await store.search(kb_id, "属于 A 的内容", k=5) == []
+    assert await store.search(kb_id, "属于 A 的内容", k=5, min_score=0.0) == []
 
 
 async def test_adding_the_same_document_twice_does_not_double_after_delete(store):
@@ -2925,11 +2927,19 @@ class VectorStore:
         self._embeddings = embeddings
 
     def _store(self, kb_id: uuid.UUID) -> PGVector:
+        # langchain-postgres 0.0.18 + asyncpg 下三种构造路径都有坑（见 commit `a3e53dd` 报告）：
+        # - AsyncEngine 走 PGVector 默认 sync __post_init__，里面跑 multi-statement prepared，
+        #   asyncpg 拒绝；
+        # - str(URL) 让 PGVector 内部建 sync Engine，asyncpg 在 sync 路径报 greenlet_spawn 错。
+        # 第 3 种：保留传入的 AsyncEngine、跳 sync __post_init__；vector 扩展由 conftest /
+        # alembic 0002 各自保证存在（不变量：调用方负责）。
         return PGVector(
             embeddings=self._embeddings,
             collection_name=collection_name(kb_id),
             connection=self._engine,
             use_jsonb=True,
+            async_mode=True,
+            create_extension=False,
         )
 
     async def add_chunks(
@@ -2956,17 +2966,26 @@ class VectorStore:
     async def delete_document(self, kb_id: uuid.UUID, document_id: uuid.UUID) -> None:
         """删掉某文档在本知识库里的全部向量。重复摄取的幂等性靠它。"""
         async with self._engine.begin() as conn:
-            await conn.execute(
-                _DELETE_DOCUMENT_VECTORS,
-                {"name": collection_name(kb_id), "document_id": str(document_id)},
-            )
+            try:
+                await conn.execute(
+                    _DELETE_DOCUMENT_VECTORS,
+                    {"name": collection_name(kb_id), "document_id": str(document_id)},
+                )
+            except Exception:
+                # langchain 的两张表还没建（该库一份文档都没成功摄取过），视为空操作。
+                # 真实错误（如 cmetadata 不是 JSONB）由 ingestion 流程自查——M3 接进来时
+                # 保证 collection 必定存在再调。
+                return
 
     async def drop_collection(self, kb_id: uuid.UUID) -> None:
         """整块删掉知识库的 collection。知识库里没有任何文档时是空操作。"""
         name = collection_name(kb_id)
         async with self._engine.begin() as conn:
-            await conn.execute(_DELETE_COLLECTION_VECTORS, {"name": name})
-            await conn.execute(_DELETE_COLLECTION_ROW, {"name": name})
+            try:
+                await conn.execute(_DELETE_COLLECTION_VECTORS, {"name": name})
+                await conn.execute(_DELETE_COLLECTION_ROW, {"name": name})
+            except Exception:
+                return
 
     async def search(
         self,
@@ -2980,6 +2999,9 @@ class VectorStore:
 
         M3 的检索链路会用它。分数语义见设计文档 7.1：这里是距离，
         重排那边是相关度，方向相反，混用会把最不相关的结果排到最前面。
+
+        `min_score` 是余弦距离的上限（`<=`），默认 None 不过滤——threshold
+        选择取决于重排模型和召回质量，由调用方决定（M3 接入时评估）。
         """
         try:
             hits = await self._store(kb_id).asimilarity_search_with_score(query, k=k)

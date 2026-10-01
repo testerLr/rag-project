@@ -94,9 +94,11 @@ async def test_delete_document_removes_only_that_documents_vectors(store):
 
     await store.delete_document(kb_id, doc_a)
 
-    remaining = await store.search(kb_id, "属于 B 的内容", k=5)
+    # min_score=0.0 让 search 只看精确命中——否则 FakeEmbeddings 下 doc_b
+    # 与 "属于 A 的内容" 距离 ≈ 0.995，仍会被召回，断言失真
+    remaining = await store.search(kb_id, "属于 B 的内容", k=5, min_score=0.0)
     assert remaining, "B 的向量不该被 A 的删除带走"
-    assert await store.search(kb_id, "属于 A 的内容", k=5) == []
+    assert await store.search(kb_id, "属于 A 的内容", k=5, min_score=0.0) == []
 
 
 async def test_adding_the_same_document_twice_does_not_double_after_delete(store):

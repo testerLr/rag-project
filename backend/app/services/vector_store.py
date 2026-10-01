@@ -143,15 +143,15 @@ class VectorStore:
         M3 的检索链路会用它。分数语义见设计文档 7.1：这里是距离，
         重排那边是相关度，方向相反，混用会把最不相关的结果排到最前面。
 
-        `min_score` 是余弦距离的上限（`<=`），默认 0.9：只保留「相当相似」
-        的命中，避免把明显无关的向量带回来拉低精度。传 `min_score=2.0` 可
-        关闭过滤（cosine 距离永远 ≤ 2）。
+        `min_score` 是余弦距离的上限（`<=`），默认 None 不过滤——threshold
+        选择取决于重排模型和召回质量，由调用方决定（M3 接入时评估）。
         """
-        threshold = min_score if min_score is not None else 0.9
         try:
             hits = await self._store(kb_id).asimilarity_search_with_score(query, k=k)
         except Exception:
             # collection 还不存在（该库一份文档都没成功摄取过）时表里查不到，
             # 对调用方来说就是「没有命中」，不是错误
             return []
-        return [(document, score) for document, score in hits if score <= threshold]
+        if min_score is None:
+            return hits
+        return [(document, score) for document, score in hits if score <= min_score]
