@@ -42,7 +42,12 @@ def test_expired_token_returns_none():
 
 
 def test_token_signed_with_wrong_secret_returns_none():
-    forged = jwt.encode({"sub": "user-123"}, "not-the-real-secret", algorithm="HS256")
+    # 密钥长度须 >=32 字节，否则 PyJWT 会发出 InsecureKeyLengthWarning 污染测试输出
+    forged = jwt.encode(
+        {"sub": "user-123"},
+        "not-the-real-secret-but-long-enough-for-hs256",
+        algorithm="HS256",
+    )
 
     assert decode_access_token(forged) is None
 
