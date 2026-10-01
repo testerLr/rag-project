@@ -24,5 +24,9 @@ dist/
 .idea/
 .DS_Store
 
+# Claude Code：本地权限设置属个人环境，不入库
+# （上面的 *.local 匹配不到，它只匹配以 .local 结尾的文件名）
+.claude/settings.local.json
+
 # 数据卷
 data/

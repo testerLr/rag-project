@@ -1,0 +1,90 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+An internal team tool: upload documents → chunk & embed → index into a vector DB → answer questions over them with RAG, traced by Langfuse. FastAPI backend + Vue 3 frontend.
+
+**Phasing matters.** Only **M1 (skeleton)** is built: login, users, knowledge-base CRUD. Document ingestion, chunking, retrieval, QA and Langfuse integration are M2–M5 and do **not** exist yet — no `documents`/`chunks` tables, no arq worker, no LangChain, no vector columns. Do not assume them.
+
+Authoritative docs:
+- `docs/superpowers/specs/2026-10-01-rag-platform-design.md` — the approved design (tech choices, data model, permissions, all five milestones)
+- `docs/superpowers/plans/2026-10-01-m1-skeleton.md` — M1 implementation plan, task by task
+- `docs/M1-验收与中间件清单.md` — what middleware is needed, how to run it, and the verification still outstanding
+- `.superpowers/sdd/progress.md` — git-ignored working ledger: per-task history, every deferred verification, known residual issues
+
+## Commands
+
+Backend (`cd backend`; use `.venv/bin/python` on Linux/macOS):
+
+```bash
+.venv/Scripts/pip install -e ".[dev]"        # first time
+.venv/Scripts/alembic upgrade head           # create schema — required before uvicorn
+.venv/Scripts/uvicorn app.main:app --reload  # http://localhost:8000
+.venv/Scripts/pytest -v
+.venv/Scripts/pytest tests/test_auth_api.py::test_login_with_wrong_password_returns_401 -v  # single test
+```
+
+Frontend (`cd frontend`):
+
+```bash
+npm install
+npm run dev                       # http://localhost:5173, proxies /api → :8000
+npm test                          # vitest run
+npx vitest run src/api/client.test.ts        # single file
+npx vitest run -t 'localStorage 里有 token'  # single test by name
+npm run build                     # vue-tsc -b && vite build
+```
+
+Middleware: `docker compose up -d` brings up postgres (`pgvector/pgvector:pg17`) and redis. Redis is unused in M1.
+
+**Most backend tests need that container.** `tests/conftest.py` starts a `pgvector/pgvector:pg17` testcontainer, so `test_auth_api.py`, `test_users_api.py`, `test_knowledge_bases_api.py` and `test_migrations.py` all fail at container startup without Docker. Only `test_security.py` and `test_health.py` run standalone — they are the usable smoke check on a machine without Docker.
+
+## Backend architecture
+
+Layered, one direction: `config` → `db` → `models` → `schemas` → `deps` → `routers`.
+
+- `app/config.py` is the **only** place that reads environment variables. Everything else imports the `settings` singleton.
+- `app/db.py` owns the async engine, `SessionFactory` and the `get_session` dependency. All DB access is async — never introduce a sync `Session`.
+- `app/deps.py` is the auth seam, and the file to read before adding any protected route. `CurrentUser` = any logged-in user; `AdminUser` = admin-only, raising 403. Both are `Annotated[...]` aliases used as parameter types.
+- `app/security.py` — pwdlib password hashing, PyJWT encode/decode. `verify_password` returns `False` (not raises) on a malformed stored hash, so storage corruption yields a 401 rather than a 500.
+- `app/seed.py` — `ensure_admin_user()`, run from the FastAPI `lifespan` on **every startup**. It is idempotent by username: promotes an existing same-named non-admin, no-ops if an admin already exists, and only inserts when there is no admin at all. Because it runs at startup, **the database must exist and be migrated or `uvicorn` will not boot.**
+- `app/main.py` mounts routers under `/api/...` and defines `/api/health`.
+
+### Rules the codebase enforces
+
+- Every API path is prefixed `/api`. Every error is FastAPI's `{"detail": "..."}` with `detail` as **Chinese natural language** — the frontend shows these strings to users verbatim, so English or code-like messages are a bug.
+- Roles are exactly `"admin"` / `"user"`, always via `UserRole.X.value`. Never write the literal.
+- `passlib` and `python-jose` are **banned** (unmaintained); use `pwdlib` and `PyJWT`.
+- UUID primary keys; `DateTime(timezone=True)` with `server_default=func.now()`.
+- Login must return the **same** message for unknown-username and wrong-password, and must check the password *before* `is_active`, so a wrong password cannot reveal that an account exists.
+- Permission model: knowledge bases are **shared**. Any logged-in user may read; only admins may create/update/delete.
+
+### Two patterns worth copying, not reinventing
+
+**Concurrency backstop.** A unique-constraint route does a `SELECT` pre-check for the friendly 409, *and* wraps its `commit()` in `try/except IntegrityError` that rolls back and raises a byte-identical 409 — otherwise two concurrent requests both pass the pre-check and the loser returns 500. Implemented in `routers/users.py` (create) and `routers/knowledge_bases.py` (create and rename). Follow it for any new unique column.
+
+**PATCH semantics.** Both update handlers branch on pydantic's `model_fields_set` — key *presence* means intent to set. An explicit `null` is honored only for nullable columns (`description`); for NOT NULL columns it is ignored rather than written. Plain `is not None` checks cannot clear a field and are the bug this replaced.
+
+### Migrations
+
+`alembic/versions/0001_initial_schema.py` is **hand-written**, because autogenerate needs a live database. `tests/conftest.py` builds the schema with `Base.metadata.create_all`, not `alembic upgrade head` — so a wrong migration passes every DB test. `tests/test_migrations.py` closes that hole by asserting `compare_metadata` finds no drift; run it whenever models change.
+
+## Frontend architecture
+
+- `src/api/client.ts` — the single axios instance (`baseURL: '/api'`), the token interceptor, and `extractErrorMessage`. Token lives in `localStorage` under `TOKEN_KEY`. On 401 it clears the token and calls the handler registered from `main.ts` (which redirects to login). `extractErrorMessage` understands the backend's `detail` in both string and 422-array form — **use it, don't write another error extractor.**
+- `src/api/*.ts` — thin typed wrappers, one per backend resource.
+- `src/stores/auth.ts` — Pinia store; `isAdmin` is derived from `user.role === 'admin'`. Admin-only UI is gated on it.
+- `src/router/index.ts` — routes named `login` and `kbs`; the guard redirects unauthenticated users to `login` with a `redirect` query param, and re-fetches the user via `fetchMe()` when the store is empty (so `isAdmin` is correct after a page refresh).
+
+### The `@` alias needs two declarations
+
+`@/...` resolves only if **both** exist: `resolve.alias` in `vite.config.ts` (for the bundler) and `paths` in `tsconfig.app.json` (for tsc/vue-tsc). Having only the first silently breaks type-checking.
+
+## Traps
+
+- **`npx vue-tsc --noEmit` (no `-p`) checks zero files and exits 0.** The scaffold's `tsconfig.json` is solution-style (`"files": []` + project references), so this is a false clean. Use `npm run build` (`vue-tsc -b`) or `npx vue-tsc -p tsconfig.app.json --noEmit`.
+- **Don't access `.path` on `app.routes`** — FastAPI 0.142.2 wraps included routers in lazy `_IncludedRouter` objects that raise `AttributeError`. Inspect `app.openapi()['paths']` instead.
+- **`import app.seed` rebinds the name `app`** to the package, breaking `from app.main import app`. Import the package module first if you need both.
+- Dev-time `.env` uses `POSTGRES_HOST=localhost` / `REDIS_HOST=localhost`, correct only while the app runs on the host and middleware in Compose. Containerizing the backend requires changing these to the service names.
