@@ -2202,8 +2202,10 @@ def chunk_blocks(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
         separators=SEPARATORS,
-        # keep_separator=True 让句号留在上一片的末尾，引用片段读起来才是完整的
-        keep_separator=True,
+        # keep_separator="end" 让句号留在上一片的末尾，引用片段读起来才是完整的。
+        # LangChain 0.3 起，keep_separator=True 行为是「start」（分隔符跟下一片）；
+        # plan 原写 True 与代码注释和测试期望不符，已就地改为 "end"。
+        keep_separator="end",
     )
 
     drafts: list[ChunkDraft] = []
