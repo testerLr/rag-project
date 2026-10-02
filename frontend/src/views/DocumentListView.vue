@@ -102,6 +102,13 @@ function isSelectable(row: DocumentItem): boolean {
  *  而且失败时的报错会混在一起分不清是哪个文件。 */
 async function uploadAll(files: File[]): Promise<void> {
   if (files.length === 0) return
+  if (uploading.value) {
+    // 上一批还在传。这里不排队也不并发：并发两批会让 uploadEntries 被整体替换，
+    // 第一批的循环还在改一个已经不在渲染里的旧数组，进度列表互相覆盖、
+    // uploading 也会被前一批提前置回 false
+    ElMessage.warning('还有文件在上传，请等这批结束后再选')
+    return
+  }
 
   uploadEntries.value = files.map((file) => ({ file, state: 'pending', detail: '' }))
   uploading.value = true
