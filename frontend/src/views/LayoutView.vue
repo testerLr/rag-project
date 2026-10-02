@@ -11,8 +11,16 @@ const auth = useAuthStore()
 
 const roleLabel = computed(() => (auth.isAdmin ? '管理员' : '普通用户'))
 
+const NAV_NAMES = ['chat', 'kbs', 'users']
+
 // 文档管理页挂在知识库下面，菜单上仍算「知识库」，否则进去后高亮会消失
-const activeNav = computed(() => (route.name === 'chat' ? 'chat' : 'kbs'))
+const activeNav = computed(() =>
+  typeof route.name === 'string' && NAV_NAMES.includes(route.name)
+    ? route.name
+    : route.name === 'documents'
+      ? 'kbs'
+      : 'chat',
+)
 
 function handleNavigate(name: string): void {
   void router.push({ name })
@@ -43,6 +51,7 @@ async function handleLogout(): Promise<void> {
       >
         <el-menu-item index="chat">问答</el-menu-item>
         <el-menu-item index="kbs">知识库</el-menu-item>
+        <el-menu-item v-if="auth.isAdmin" index="users">用户</el-menu-item>
       </el-menu>
 
       <div class="layout-user">

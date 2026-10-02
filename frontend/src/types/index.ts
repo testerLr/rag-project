@@ -85,3 +85,17 @@ export interface ChatMessage {
   error: string | null
   requestId: string | null
 }
+
+export interface UserCreatePayload {
+  username: string
+  password: string
+  role: UserRole
+}
+
+/** 全部可选，只发要改的字段。后端按「键是否存在」判断意图，
+ *  显式的 null 对 role / is_active 这类 NOT NULL 列无意义，别发。 */
+export interface UserUpdatePayload {
+  password?: string
+  role?: UserRole
+  is_active?: boolean
+}
