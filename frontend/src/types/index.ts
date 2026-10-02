@@ -52,6 +52,7 @@ export interface DocumentItem {
   mime_type: string | null
   size_bytes: number
   status: DocumentStatus
+  progress: number
   error_message: string | null
   chunk_count: number
   token_count: number

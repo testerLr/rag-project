@@ -41,3 +41,13 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
+
+/**
+ * 进度条百分比。**不做平滑、不编造中间值**——后端只在嵌入阶段逐批推进，
+ * 其余阶段是台阶式跳动，如实透出即可。
+ */
+export function progressPercent(item: DocumentItem): number {
+  // 完成即 100：迁移前建的文档 progress 是 0，不能因此显示成「已完成 0%」
+  if (item.status === 'ready') return 100
+  return Math.min(100, Math.max(0, item.progress))
+}
