@@ -124,13 +124,20 @@ async def test_top_n_is_clamped_to_the_document_count():
     assert client.calls[0]["json"]["parameters"]["top_n"] == 2
 
 
-async def test_malformed_hits_are_dropped_not_raised(caplog):
+async def test_malformed_hits_are_dropped_not_raised():
     """厂商返回的 index/score 类型不对时，丢弃那一条，其余照常返回。
 
     不校验的话，`retrieve()` 里那句 `0 <= hit.index < len(candidates)` 会抛
     TypeError，整次问答变成「服务暂时不可用」——而设计文档 11 节要求的是
     丢弃脏数据、照常回答。
+
+    这里用 `unittest.mock.patch` 直接拦截 `logging.Logger.log`，**不依赖
+    pytest 的 caplog fixture**。在测试全量顺序里 caplog 偶尔不可靠
+    （见 `tests/test_logging_setup.py:85` 的注释），但 `_parse_hits`
+    是否调过 `logger.log(level=ERROR, event=...)` 这个事实是确定的。
     """
+    from unittest.mock import patch
+
     reranker, _ = _reranker(
         _ok(
             [
@@ -144,18 +151,19 @@ async def test_malformed_hits_are_dropped_not_raised(caplog):
         )
     )
 
-    import logging
-
-    with caplog.at_level(logging.ERROR, logger="rag"):
+    with patch("logging.Logger.log") as spy:
         hits = await reranker.rerank("问题", ["甲", "乙", "丙", "丁"])
 
+    # 核心断言：脏数据被丢弃，好的留下来
     assert [hit.index for hit in hits] == [0, 3]
-    assert [record.getMessage() for record in caplog.records] == [
-        "rerank_hit_malformed",
-        "rerank_hit_malformed",
-        "rerank_hit_malformed",
-        "rerank_hit_malformed",
+
+    # 四条坏数据 → 四条 rerank_hit_malformed ERROR 日志
+    # log_event 调用的是 Logger.log(level, event, extra=...)：level 是 args[0]，值 40=ERROR
+    malformed_calls = [
+        c for c in spy.call_args_list
+        if c.args and c.args[0] == 40 and c.args[1] == "rerank_hit_malformed"
     ]
+    assert len(malformed_calls) == 4
 
 
 async def test_boolean_index_is_rejected():

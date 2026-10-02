@@ -247,13 +247,18 @@ async def test_negative_rerank_index_is_dropped_not_wrapped_around():
     assert result.chunks == []
 
 
-async def test_out_of_range_index_is_logged_as_an_error(caplog):
+async def test_out_of_range_index_is_logged_as_an_error():
+    """下标越界时丢弃该条，错误日志记一次。不依赖 caplog fixture——
+    见 `tests/test_rerank.py::test_malformed_hits_are_dropped_not_raised` 的注释。
+    """
+    from unittest.mock import patch
+
     class _BadIndexReranker:
         async def rerank(self, query, documents):
             return [RerankHit(index=99, score=0.95)]
 
     vectors = _FakeVectors([(_doc("甲"), 0.1)])
-    with caplog.at_level(logging.ERROR, logger="rag"):
+    with patch("logging.Logger.log") as spy:
         await retrieve(
             kb_id=uuid.uuid4(),
             question="问题",
@@ -261,10 +266,15 @@ async def test_out_of_range_index_is_logged_as_an_error(caplog):
             reranker=_BadIndexReranker(),
         )
 
-    record = caplog.records[-1]
-    assert record.getMessage() == "rerank_index_out_of_range"
-    assert record.fields["index"] == 99
-    assert record.fields["candidate_count"] == 1
+    # log_event 调 Logger.log(level, event, extra=...)：level 在 args[0]，值 40=ERROR
+    calls = [
+        c for c in spy.call_args_list
+        if c.args and c.args[0] == 40 and c.args[1] == "rerank_index_out_of_range"
+    ]
+    assert len(calls) == 1
+    fields = calls[0].kwargs.get("extra", {}).get("fields", {})
+    assert fields.get("index") == 99
+    assert fields.get("candidate_count") == 1
 
 
 async def test_all_hits_out_of_range_falls_back_to_a_no_hit_result():
