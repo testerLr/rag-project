@@ -6,12 +6,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 An internal team tool: upload documents → chunk & embed → index into a vector DB → answer questions over them with RAG. FastAPI backend + Vue 3 frontend.
 
-**Phasing matters.** Only **M1 (skeleton)** is built: login, users, knowledge-base CRUD. Document ingestion, chunking, retrieval and QA are M2–M5 and do **not** exist yet — no `documents`/`chunks` tables, no arq worker, no LangChain, no vector columns, no MinIO. Do not assume them.
+**Phasing matters.** **M1–M4 are built**: skeleton (login/users/KB CRUD), ingestion (upload → parse → chunk → embed → pgvector, arq worker, document status machine), retrieval & QA (two-stage retrieval with rerank, `<think>` stripping, SSE streaming, citations), and the full frontend (drag-drop upload with progress, batch operations, QA page, user management). **M5 (收尾) is not started** — integration tests, deployment docs, `.env.example` polish.
+
+Note what is *not* here: there is **no object-storage middleware**. Original files land on the local filesystem behind the `ObjectStore` protocol (`app/storage/objects.py`); MinIO was dropped on 2026-10-02 because the deployment environment could not pull the image. Also no `qa_logs` table — Q&A writes structured logs only, by design (design doc §5, "关于不建 qa_logs 表").
 
 Authoritative docs:
 - `docs/superpowers/specs/2026-10-01-rag-platform-design.md` — the approved design (tech choices, data model, permissions, all five milestones)
-- `docs/superpowers/plans/2026-10-01-m1-skeleton.md` — M1 implementation plan, task by task
-- `docs/M1-验收与中间件清单.md` — what middleware is needed, how to run it, and the verification still outstanding
+- `docs/superpowers/plans/2026-10-01-m1-skeleton.md` — M1
+- `docs/superpowers/plans/2026-10-01-m2-ingestion.md` — M2
+- `docs/superpowers/plans/2026-10-01-m3-retrieval-qa.md` — M3
+- `docs/superpowers/plans/2026-10-02-m4-frontend-complete.md` — M4
+- `docs/M1-验收与中间件清单.md` — what middleware is needed, how to run it, and every verification still outstanding (§6 = M3, §7 = M4)
 - `.superpowers/sdd/progress.md` — git-ignored working ledger: per-task history, every deferred verification, known residual issues
 
 ## Commands
@@ -22,8 +27,21 @@ Backend (`cd backend`; use `.venv/bin/python` on Linux/macOS):
 .venv/Scripts/pip install -e ".[dev]"        # first time
 .venv/Scripts/alembic upgrade head           # create schema — required before uvicorn
 .venv/Scripts/uvicorn app.main:app --reload  # http://localhost:8000
+.venv/Scripts/arq app.worker.WorkerSettings  # separate terminal — ingestion worker
 .venv/Scripts/pytest -v
 .venv/Scripts/pytest tests/test_auth_api.py::test_login_with_wrong_password_returns_401 -v  # single test
+```
+
+**Run the Docker-free subset first when iterating** — it takes ~11s instead of ~10min (the DB
+files retry container startup and time out):
+
+```bash
+.venv/Scripts/pytest tests/test_security.py tests/test_health.py tests/test_config.py \
+  tests/test_logging_setup.py tests/test_chunking.py tests/test_embedding.py \
+  tests/test_parsers_docx.py tests/test_parsers_pdf.py tests/test_parsers_text.py \
+  tests/test_parsers_url.py tests/test_rerank.py tests/test_retrieval.py \
+  tests/test_think_filter.py tests/test_prompt.py tests/test_chat_client.py \
+  tests/test_qa.py tests/test_storage_objects.py tests/test_sse_framing.py -q
 ```
 
 Frontend (`cd frontend`):
@@ -37,9 +55,9 @@ npx vitest run -t 'localStorage 里有 token'  # single test by name
 npm run build                     # vue-tsc -b && vite build
 ```
 
-Middleware: `docker compose up -d` brings up postgres (`pgvector/pgvector:pg17`) and redis. Redis is unused in M1.
+Middleware: `docker compose up -d` brings up postgres (`pgvector/pgvector:pg17`) and redis. That is the whole list — Redis drives the arq worker, and there is no MinIO.
 
-**Most backend tests need that container.** `tests/conftest.py` starts a `pgvector/pgvector:pg17` testcontainer, so `test_auth_api.py`, `test_users_api.py`, `test_knowledge_bases_api.py` and `test_migrations.py` all fail at container startup without Docker. Only `test_security.py` and `test_health.py` run standalone — they are the usable smoke check on a machine without Docker.
+**Most backend tests need Postgres.** `tests/conftest.py` starts a `pgvector/pgvector:pg17` testcontainer unless `TEST_DATABASE_URL` is set, so everything touching the DB (`test_auth_api.py`, `test_users_api.py`, `test_knowledge_bases_api.py`, `test_documents_api.py`, `test_ingestion.py`, `test_chat_api.py`, `test_migrations.py`, `test_vector_store.py`, `test_worker.py`, …) fails at container startup without Docker. The Docker-free list above is the usable smoke check on a machine without Docker.
 
 ## Backend architecture
 
@@ -51,6 +69,9 @@ Layered, one direction: `config` → `db` → `models` → `schemas` → `deps` 
 - `app/security.py` — pwdlib password hashing, PyJWT encode/decode. `verify_password` returns `False` (not raises) on a malformed stored hash, so storage corruption yields a 401 rather than a 500.
 - `app/seed.py` — `ensure_admin_user()`, run from the FastAPI `lifespan` on **every startup**. It is idempotent by username: promotes an existing same-named non-admin, no-ops if an admin already exists, and only inserts when there is no admin at all. Because it runs at startup, **the database must exist and be migrated or `uvicorn` will not boot.**
 - `app/main.py` mounts routers under `/api/...` and defines `/api/health`.
+- `app/providers.py` is where external resources (object store, embedder, vector store, reranker, chat client, task queue) are assembled as FastAPI dependencies. Tests replace them with `dependency_overrides`. **Never add caching to these factories** — overrides match by dependency object identity, so `@lru_cache` makes tests silently hit the real thing.
+- `app/services/` holds the pipeline, all of it testable without HTTP or Redis: `parsers/` → `chunking` → `embedding` → `vector_store` (ingestion), and `retrieval` → `rerank` → `prompt` → `think_filter` → `chat` → `qa` (QA). `routers/chat.py` only translates the `QaEvent` stream into SSE.
+- `app/routers/chat.py` is the only streaming route. Two things there are load-bearing: it **closes its DB session before returning the `StreamingResponse`** (a `yield` dependency is torn down only after the body completes, which for a stream is minutes), and it handles `asyncio.CancelledError` separately so a client disconnect actually cancels the upstream LLM call.
 
 ### Rules the codebase enforces
 
@@ -59,7 +80,11 @@ Layered, one direction: `config` → `db` → `models` → `schemas` → `deps` 
 - `passlib` and `python-jose` are **banned** (unmaintained); use `pwdlib` and `PyJWT`.
 - UUID primary keys; `DateTime(timezone=True)` with `server_default=func.now()`.
 - Login must return the **same** message for unknown-username and wrong-password, and must check the password *before* `is_active`, so a wrong password cannot reveal that an account exists.
-- Permission model: knowledge bases are **shared**. Any logged-in user may read; only admins may create/update/delete.
+- Permission model: knowledge bases are **shared**. Any logged-in user may read; only admins may create/update/delete. Documents follow the same split.
+- **`retrieve()` converts cosine distance to similarity once**, at `app/services/retrieval.py`, and the rest of the chain compares similarity (higher = better). Recall returns *distance*; the reranker returns *relevance*. They point in opposite directions and mixing them silently reorders results — the one place this is allowed to happen is that single line.
+- **Two score fields are logged for every question** (`hits[].similarity` and `hits[].rerank_score`). There is no `qa_logs` table by design, so the log line is the only way to tell "retrieval missed it" from "the model answered badly." Keep it complete.
+- Documents carry `progress` (0–100). It is **stage granularity**, not a smooth estimate: 15 parsing / 40 chunking / 45→95 by embedding batch / 100 ready. A failed document **keeps** the progress it reached so the UI can show where it died.
+- Users: `PATCH /api/users/{id}` refuses to deactivate the caller's own account (400) and refuses to remove the last active admin (409). The UI greys those controls out, but the backend is the only judge.
 
 ### Two patterns worth copying, not reinventing
 
@@ -69,7 +94,9 @@ Layered, one direction: `config` → `db` → `models` → `schemas` → `deps` 
 
 ### Migrations
 
-`alembic/versions/0001_initial_schema.py` is **hand-written**, because autogenerate needs a live database. `0002_enable_pgvector.py` enables the `vector` extension; its `downgrade()` is deliberately a no-op, for the reason in the file.
+Every migration here is **hand-written**, because autogenerate needs a live database. The chain is `0001` initial schema → `0002` pgvector extension (its `downgrade()` is deliberately a no-op, for the reason in the file) → `0003` documents/chunks → `0004` documents.progress.
+
+**Run `alembic history` before adding a migration.** Two files with the same `revision` string produce "Revision N is present more than once" or a split head, and neither is obvious from the file you just wrote. M4's migration started life as `0003` and had to be renumbered.
 
 `tests/conftest.py` builds the schema with `Base.metadata.create_all`, not `alembic upgrade head` — so a wrong migration passes every DB test. `tests/test_migrations.py` closes that hole by asserting `compare_metadata` finds no drift; run it whenever models change.
 
@@ -77,10 +104,13 @@ Layered, one direction: `config` → `db` → `models` → `schemas` → `deps` 
 
 ## Frontend architecture
 
-- `src/api/client.ts` — the single axios instance (`baseURL: '/api'`), the token interceptor, and `extractErrorMessage`. Token lives in `localStorage` under `TOKEN_KEY`. On 401 it clears the token and calls the handler registered from `main.ts` (which redirects to login). `extractErrorMessage` understands the backend's `detail` in both string and 422-array form — **use it, don't write another error extractor.**
+- `src/api/client.ts` — the single axios instance (`baseURL: '/api'`), the token interceptor, `extractErrorMessage`, and `handleUnauthorized()` / `extractDetail()`. Token lives in `localStorage` under `TOKEN_KEY`. On 401 the interceptor clears the token and calls the handler registered from `main.ts` (which redirects to login). `extractErrorMessage` understands the backend's `detail` in both string and 422-array form — **use it, don't write another error extractor.** Requests that bypass axios (only `api/chat.ts` does, because SSE needs `fetch`) must call `handleUnauthorized()` and `extractDetail()` themselves.
 - `src/api/*.ts` — thin typed wrappers, one per backend resource.
 - `src/stores/auth.ts` — Pinia store; `isAdmin` is derived from `user.role === 'admin'`. Admin-only UI is gated on it.
-- `src/router/index.ts` — routes named `login` and `kbs`; the guard redirects unauthenticated users to `login` with a `redirect` query param, and re-fetches the user via `fetchMe()` when the store is empty (so `isAdmin` is correct after a page refresh).
+- `src/stores/chat.ts` — survives route changes on purpose: the conversation and the last retrieval summary (`lastMeta`) persist while you browse elsewhere.
+- `src/utils/sse.ts` — incremental SSE frame parser. Network chunks have nothing to do with frame boundaries, so it buffers and only emits on a blank line. Reuse it; don't hand-roll `split('\n\n')` on a stream.
+- `src/router/index.ts` — routes `login`, `chat` (the default page), `kbs`, `documents`, `users`. `documents` and `users` carry `meta: { adminOnly: true }`; the guard redirects unauthenticated users to `login` with a `redirect` query param, and re-fetches the user via `fetchMe()` when the store is empty (so `isAdmin` is correct after a page refresh).
+- **Batch operations are front-end loops over the single-item endpoints** (`DocumentListView.vue`), not a batch API. They use per-item error collection so a partial failure names the files that failed.
 
 ### The `@` alias needs two declarations
 
