@@ -80,6 +80,14 @@ function stop(): void {
   chat.streaming = false
 }
 
+function onEnter(event: KeyboardEvent): void {
+  // 中文输入法组词时按回车是「选词」而不是「发送」。不挡住的话，
+  // 用户还没选完字就把半句话发出去了。keyCode 229 是老输入法的兜底信号
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void send()
+}
+
 onMounted(loadKnowledgeBases)
 onUnmounted(() => controller?.abort())
 </script>
@@ -118,7 +126,7 @@ onUnmounted(() => controller?.abort())
         type="textarea"
         :rows="3"
         placeholder="输入问题，回车发送（Shift+回车换行）"
-        @keydown.enter.exact.prevent="send"
+        @keydown.enter.exact="onEnter"
       />
       <el-button v-if="chat.streaming" type="danger" @click="stop">停止</el-button>
       <el-button v-else type="primary" :disabled="!canSend" @click="send">发送</el-button>

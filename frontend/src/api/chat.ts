@@ -1,4 +1,4 @@
-import { TOKEN_KEY } from './client'
+import { TOKEN_KEY, extractDetail, handleUnauthorized } from './client'
 import type { SourceItem } from '@/types'
 import { SseParser } from '@/utils/sse'
 
@@ -31,12 +31,18 @@ export async function streamChat(
   })
 
   if (!response.ok) {
+    if (response.status === 401) {
+      // fetch 不经过 axios 拦截器，得手动走同一套过期登录处理，
+      // 否则只有问答页在 token 过期后卡在原地，别的页面都跳登录了
+      handleUnauthorized()
+      handlers.onError('登录已过期，请重新登录')
+      return
+    }
     // 非 2xx 时后端返回的是普通 JSON 错误，不是事件流
-    const detail = await response
-      .json()
-      .then((body) => body?.detail)
-      .catch(() => null)
-    handlers.onError(typeof detail === 'string' ? detail : `请求失败（HTTP ${response.status}）`)
+    const body = await response.json().catch(() => null)
+    handlers.onError(
+      extractDetail(body?.detail, `请求失败（HTTP ${response.status}）`),
+    )
     return
   }
 
