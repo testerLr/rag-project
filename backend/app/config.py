@@ -51,6 +51,21 @@ class Settings(BaseSettings):
     # 留空则复用 embedding_api_key（当前同一账号）
     rerank_api_key: str | None = None
 
+    # ---- 检索（两阶段：向量召回 → 重排）----
+    # 召回候选数。从 8 上调到 30：重排需要更大的候选池才有意义，
+    # 代价是每次提问约 2500 token 的固定重排开销
+    retrieval_top_k: int = 30
+    # 召回阶段相似度下限。注意这里比的是**相似度**（1 - 余弦距离），
+    # 转换发生在 app/services/retrieval.py 一处，别在别处拿距离来比
+    retrieval_min_score: float = 0.35
+    # 重排后送进 prompt 的切片数
+    rerank_top_n: int = 5
+    # 重排相关度下限。实测相关文档 0.997、无关文档 0.001，区分度极干净，
+    # 所以取得很保守——它只拦真正离谱的结果，不参与精细排序
+    rerank_min_score: float = 0.05
+    # 送进 prompt 的上下文 token 上限，超出按相似度从低到高截断
+    context_max_tokens: int = 6000
+
     # ---- 对象存储（本地文件系统）----
     # 原 PDF 存进 storage_root 下的 {kb_id}/{document_id}/{filename}。
     # 未来要迁 S3 时加 S3ObjectStore 实现、配 env 选。
@@ -118,3 +133,11 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
+
+
+# DashScope 重排的原生端点。刻意不进 Settings：
+# 它拼不出来（与嵌入不同根），且请求/响应结构与 OpenAI 完全不同，
+# 换成别的厂商必须改代码而不是改配置——把这件事如实写在代码里
+RERANK_ENDPOINT = (
+    "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+)
