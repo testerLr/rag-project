@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 import pytest
@@ -207,3 +208,88 @@ async def test_rerank_tokens_is_none_when_the_vendor_omits_usage():
 def test_no_hit_message_is_chinese_and_mentions_the_knowledge_base():
     assert "知识库" in NO_HIT_MESSAGE
     assert NO_HIT_MESSAGE.endswith("。")
+
+
+async def test_out_of_range_rerank_index_is_dropped():
+    # 设计文档 11 节：越界要丢弃并记日志，绝不能抛异常
+    class _BadIndexReranker:
+        async def rerank(self, query, documents):
+            return [RerankHit(index=0, score=0.9), RerankHit(index=99, score=0.95)]
+
+    vectors = _FakeVectors([(_doc("甲"), 0.1), (_doc("乙"), 0.2)])
+    result = await retrieve(
+        kb_id=uuid.uuid4(),
+        question="问题",
+        vectors=vectors,
+        reranker=_BadIndexReranker(),
+    )
+
+    # 越界那条被丢，合法那条照常返回——不能因为一条脏数据把整次问答废掉
+    assert len(result.chunks) == 1
+    assert "甲" in result.chunks[0].content
+
+
+async def test_negative_rerank_index_is_dropped_not_wrapped_around():
+    # 负索引在 Python 里不报错，会静默取到**末尾**的切片——
+    # 用户会拿到一份引用了错文档的答案，而且毫无迹象。必须显式拦掉
+    class _NegativeIndexReranker:
+        async def rerank(self, query, documents):
+            return [RerankHit(index=-1, score=0.99)]
+
+    vectors = _FakeVectors([(_doc("甲"), 0.1), (_doc("乙"), 0.2)])
+    result = await retrieve(
+        kb_id=uuid.uuid4(),
+        question="问题",
+        vectors=vectors,
+        reranker=_NegativeIndexReranker(),
+    )
+
+    assert result.chunks == []
+
+
+async def test_out_of_range_index_is_logged_as_an_error():
+    """下标越界时丢弃该条，错误日志记一次。不依赖 caplog fixture——
+    见 `tests/test_rerank.py::test_malformed_hits_are_dropped_not_raised` 的注释。
+    """
+    from unittest.mock import patch
+
+    class _BadIndexReranker:
+        async def rerank(self, query, documents):
+            return [RerankHit(index=99, score=0.95)]
+
+    vectors = _FakeVectors([(_doc("甲"), 0.1)])
+    with patch("logging.Logger.log") as spy:
+        await retrieve(
+            kb_id=uuid.uuid4(),
+            question="问题",
+            vectors=vectors,
+            reranker=_BadIndexReranker(),
+        )
+
+    # log_event 调 Logger.log(level, event, extra=...)：level 在 args[0]，值 40=ERROR
+    calls = [
+        c for c in spy.call_args_list
+        if c.args and c.args[0] == 40 and c.args[1] == "rerank_index_out_of_range"
+    ]
+    assert len(calls) == 1
+    fields = calls[0].kwargs.get("extra", {}).get("fields", {})
+    assert fields.get("index") == 99
+    assert fields.get("candidate_count") == 1
+
+
+async def test_all_hits_out_of_range_falls_back_to_a_no_hit_result():
+    # 全被丢弃 = 没有可用结果，应走「没找到相关内容」那条路，而不是崩
+    class _AllBadReranker:
+        async def rerank(self, query, documents):
+            return [RerankHit(index=5, score=0.9)]
+
+    vectors = _FakeVectors([(_doc("甲"), 0.1)])
+    result = await retrieve(
+        kb_id=uuid.uuid4(),
+        question="问题",
+        vectors=vectors,
+        reranker=_AllBadReranker(),
+    )
+
+    assert result.chunks == []
+    assert result.rerank_degraded is False

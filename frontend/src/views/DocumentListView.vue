@@ -20,6 +20,7 @@ import {
   selectableDocuments,
   statusLabel,
   statusTagType,
+  summarizeBatchResult,
 } from '@/utils/documentStatus'
 
 const route = useRoute()
@@ -237,11 +238,11 @@ async function batchReingest(): Promise<void> {
     }
   }
 
-  const ok = targets.length - failures.length
-  if (failures.length === 0) {
-    ElMessage.success(`已重新提交 ${ok} 个文档`)
+  const outcome = summarizeBatchResult('已重新提交', targets.length, failures)
+  if (outcome.ok) {
+    ElMessage.success(outcome.message)
   } else {
-    ElMessage.warning(`${ok} 个成功，${failures.length} 个失败：${failures.join('；')}`)
+    ElMessage.warning(outcome.message)
   }
   clearSelection()
   await refresh()
@@ -270,11 +271,11 @@ async function batchRemove(): Promise<void> {
     }
   }
 
-  const ok = targets.length - failures.length
-  if (failures.length === 0) {
-    ElMessage.success(`已删除 ${ok} 个文档`)
+  const outcome = summarizeBatchResult('已删除', targets.length, failures)
+  if (outcome.ok) {
+    ElMessage.success(outcome.message)
   } else {
-    ElMessage.warning(`${ok} 个成功，${failures.length} 个失败：${failures.join('；')}`)
+    ElMessage.warning(outcome.message)
   }
   clearSelection()
   await refresh()

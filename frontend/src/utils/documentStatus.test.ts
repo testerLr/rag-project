@@ -8,6 +8,7 @@ import {
   progressPercent,
   selectableDocuments,
   statusLabel,
+  summarizeBatchResult,
   statusTagType,
 } from './documentStatus'
 
@@ -103,5 +104,29 @@ describe('selectableDocuments', () => {
 
   it('全部在处理中时返回空——调用方据此置灰按钮', () => {
     expect(selectableDocuments([item('parsing'), item('chunking')])).toEqual([])
+  })
+})
+
+describe('summarizeBatchResult', () => {
+  it('全成功时只说成功数', () => {
+    expect(summarizeBatchResult('已重新提交', 3, [])).toEqual({
+      ok: true,
+      message: '已重新提交 3 个文档',
+    })
+  })
+
+  it('部分失败时把失败的那几条点名', () => {
+    const result = summarizeBatchResult('已删除', 3, ['a.pdf：文件不存在', 'b.pdf：权限不足'])
+    expect(result.ok).toBe(false)
+    expect(result.message).toContain('1 个成功')
+    expect(result.message).toContain('2 个失败')
+    expect(result.message).toContain('a.pdf')
+    expect(result.message).toContain('b.pdf')
+  })
+
+  it('全部失败时成功数是 0，且仍然列出原因', () => {
+    const result = summarizeBatchResult('已删除', 1, ['a.pdf：权限不足'])
+    expect(result.message).toContain('0 个成功')
+    expect(result.message).toContain('权限不足')
   })
 })

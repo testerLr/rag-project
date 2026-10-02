@@ -156,3 +156,25 @@ async def test_no_hit_still_streams_a_complete_event_sequence(client, session, u
         assert "知识库" in events[1][1]["text"]
     finally:
         app.dependency_overrides[get_vector_store] = lambda: _FakeVectors()
+
+
+async def test_first_token_is_the_answer_itself_when_there_is_no_think_block(
+    client, session, user_headers
+):
+    # 设计文档 12 节点名的端到端守卫：没有 think 标签时，
+    # **第一个 token 就是正文开头**，一个字都不能被状态机吞掉。
+    # 单元测试守的是状态机本身，这条守的是「它被正确地接了上去」。
+    app.dependency_overrides[get_chat_client] = lambda: _FakeChat(["部署", "手册"])
+    try:
+        kb = await _make_kb(session)
+        response = await client.post(
+            "/api/chat",
+            json={"kb_id": str(kb.id), "question": "怎么做"},
+            headers=user_headers,
+        )
+        events = _parse_sse(response.text)
+        tokens = [data["text"] for name, data in events if name == "token"]
+
+        assert tokens == ["部署", "手册"]
+    finally:
+        app.dependency_overrides[get_chat_client] = lambda: _FakeChat()

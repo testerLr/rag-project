@@ -122,3 +122,66 @@ async def test_top_n_is_clamped_to_the_document_count():
     await reranker.rerank("问题", ["甲", "乙"])
     # top_n=5 但只有 2 篇——不能传 5，厂商会报参数错误
     assert client.calls[0]["json"]["parameters"]["top_n"] == 2
+
+
+async def test_malformed_hits_are_dropped_not_raised():
+    """厂商返回的 index/score 类型不对时，丢弃那一条，其余照常返回。
+
+    不校验的话，`retrieve()` 里那句 `0 <= hit.index < len(candidates)` 会抛
+    TypeError，整次问答变成「服务暂时不可用」——而设计文档 11 节要求的是
+    丢弃脏数据、照常回答。
+
+    这里用 `unittest.mock.patch` 直接拦截 `logging.Logger.log`，**不依赖
+    pytest 的 caplog fixture**。在测试全量顺序里 caplog 偶尔不可靠
+    （见 `tests/test_logging_setup.py:85` 的注释），但 `_parse_hits`
+    是否调过 `logger.log(level=ERROR, event=...)` 这个事实是确定的。
+    """
+    from unittest.mock import patch
+
+    reranker, _ = _reranker(
+        _ok(
+            [
+                {"index": 0, "relevance_score": 0.9},
+                {"index": "1", "relevance_score": 0.8},  # 字符串下标
+                {"index": 1.5, "relevance_score": 0.7},  # 浮点下标
+                {"index": None, "relevance_score": 0.6},  # 空
+                {"index": 2, "relevance_score": None},  # 分数缺失
+                {"index": 3, "relevance_score": 0.5},  # 好的
+            ]
+        )
+    )
+
+    with patch("logging.Logger.log") as spy:
+        hits = await reranker.rerank("问题", ["甲", "乙", "丙", "丁"])
+
+    # 核心断言：脏数据被丢弃，好的留下来
+    assert [hit.index for hit in hits] == [0, 3]
+
+    # 四条坏数据 → 四条 rerank_hit_malformed ERROR 日志
+    # log_event 调用的是 Logger.log(level, event, extra=...)：level 是 args[0]，值 40=ERROR
+    malformed_calls = [
+        c for c in spy.call_args_list
+        if c.args and c.args[0] == 40 and c.args[1] == "rerank_hit_malformed"
+    ]
+    assert len(malformed_calls) == 4
+
+
+async def test_boolean_index_is_rejected():
+    # bool 是 int 的子类：True 当下标用不会报错，只会静默取第 1 条。
+    # 这种「不报错的错」正是最该拦的
+    reranker, _ = _reranker(_ok([{"index": True, "relevance_score": 0.9}]))
+    assert await reranker.rerank("问题", ["甲", "乙"]) == []
+
+
+async def test_results_that_is_not_a_list_is_a_rerank_error():
+    # 整个响应结构不对 → 走降级，而不是让下游拿到一个奇怪的对象
+    reranker, _ = _reranker(_FakeResponse(200, {"output": {"results": {"index": 0}}}))
+    with pytest.raises(RerankError):
+        await reranker.rerank("问题", ["甲"])
+
+
+async def test_integer_score_is_accepted_and_widened_to_float():
+    reranker, _ = _reranker(_ok([{"index": 0, "relevance_score": 1}]))
+    hits = await reranker.rerank("问题", ["甲"])
+    assert hits[0].score == 1.0
+    assert isinstance(hits[0].score, float)

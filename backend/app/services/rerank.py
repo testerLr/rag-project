@@ -8,12 +8,14 @@
 和召回阶段的余弦距离方向相反——见 app/services/retrieval.py 顶部说明。
 """
 
+import logging
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 
 from app.config import RERANK_ENDPOINT, settings
+from app.logging_setup import log_event
 
 _REQUEST_TIMEOUT_SECONDS = 30.0
 
@@ -111,11 +113,54 @@ class DashScopeReranker:
                 tokens = (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
             self.last_usage = {"total_tokens": int(tokens)}
 
-        hits = [RerankHit(index=item["index"], score=item["relevance_score"]) for item in results]
+        hits = _parse_hits(results)
         # 厂商返回时已排好序，这里再排一次是为了不依赖它的顺序保证——
         # 排错方向的代价是检索结果整体颠倒，且不会报错
         hits.sort(key=lambda hit: hit.score, reverse=True)
         return hits
+
+
+def _parse_hits(results: Any) -> list[RerankHit]:
+    """把厂商的 results 数组转成 `RerankHit`，**丢不掉任何一条不该丢的**。
+
+    这里刻意不用列表推导加下标取值：`results` 是**外部服务的输出**，
+    `index` 可能是字符串、浮点、甚至 null。不校验的话，
+    `retrieve()` 里那句 `0 <= hit.index < len(candidates)` 会直接抛 TypeError，
+    整次问答变成「服务暂时不可用」——而设计文档 11 节的要求是丢弃脏数据、
+    照常回答。
+
+    越界在这里**不**判断：那需要知道候选集长度，是调用方的事（`retrieve()` 会判并记日志）。
+    这里只管类型。
+    """
+    if not isinstance(results, list):
+        raise RerankError("重排服务返回了无法解析的结果：results 不是数组")
+
+    hits: list[RerankHit] = []
+    for item in results:
+        if not isinstance(item, dict):
+            log_event("rerank_hit_malformed", level=logging.ERROR, reason="不是对象", item=str(item))
+            continue
+        index = item.get("index")
+        score = item.get("relevance_score")
+        # bool 是 int 的子类，得显式排掉——True 当下标用不会报错，只会静默取第 1 条
+        if isinstance(index, bool) or not isinstance(index, int):
+            log_event(
+                "rerank_hit_malformed",
+                level=logging.ERROR,
+                reason="index 不是整数",
+                index=repr(index),
+            )
+            continue
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            log_event(
+                "rerank_hit_malformed",
+                level=logging.ERROR,
+                reason="relevance_score 不是数字",
+                score=repr(score),
+            )
+            continue
+        hits.append(RerankHit(index=index, score=float(score)))
+    return hits
 
 
 def build_reranker() -> DashScopeReranker:

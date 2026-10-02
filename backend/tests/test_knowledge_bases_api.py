@@ -186,3 +186,25 @@ async def test_deleting_a_kb_drops_its_collection_and_objects(
     finally:
         app.dependency_overrides.pop(get_object_store, None)
         app.dependency_overrides.pop(get_vector_store, None)
+
+
+async def test_embedding_config_cannot_be_changed_after_creation(client, admin_headers):
+    # 设计文档 11 节：禁止在同库换模型，换模型要建新库重导。
+    # 现在是**结构性**保证（UpdatePayload 里没有这两个字段），
+    # 这条测试是防止将来有人「顺手」把它们加回去。
+    created = await client.post("/api/kbs", json={"name": "换模型测试库"}, headers=admin_headers)
+    kb_id = created.json()["id"]
+    original_model = created.json()["embedding_model"]
+    original_dim = created.json()["embedding_dim"]
+
+    patched = await client.patch(
+        f"/api/kbs/{kb_id}",
+        json={"name": "改个名", "embedding_model": "别的模型", "embedding_dim": 768},
+        headers=admin_headers,
+    )
+
+    assert patched.status_code == 200
+    # 名字改了（证明 PATCH 本身生效），嵌入配置**原封不动**
+    assert patched.json()["name"] == "改个名"
+    assert patched.json()["embedding_model"] == original_model
+    assert patched.json()["embedding_dim"] == original_dim
