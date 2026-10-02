@@ -45,6 +45,8 @@ const dragging = ref(false)
 const uploadEntries = ref<UploadEntry[]>([])
 const selected = ref<DocumentItem[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
+// 只用到 clearSelection，按结构类型标注即可，不必引 Element Plus 的实例类型
+const tableRef = ref<{ clearSelection: () => void } | null>(null)
 const urlDialogVisible = ref(false)
 const urlForm = reactive({ url: '', name: '' })
 
@@ -52,15 +54,30 @@ let timer: ReturnType<typeof setInterval> | null = null
 
 const polling = computed(() => hasInFlight(items.value))
 
-// 正在处理的文档不能被重试（后端会 409），所以也不允许被勾选
+// 正在处理的文档不允许被勾选。重试会被后端 409 挡下；删除虽然后端允许，
+// 但删一条正在摄取的文档会和 worker 抢——事务里刚删掉行，worker 那边还在写切片。
+// 这是保守选择，不是后端的要求
 const selectableSelected = computed(() => selectableDocuments(selected.value))
 
 async function load(): Promise<void> {
   try {
     items.value = await listDocuments(kbId)
+    // 表格按 row-key 记住的是勾选状态，但 `selected` 持有的是**旧对象**。
+    // 不重映射的话它读到的是过期的 status（比如某行已经开始处理了却还显示可操作），
+    // 而且被删掉的行会一直留在里面。按 id 换成新数组里的对象。
+    selected.value = selected.value
+      .map((row) => items.value.find((item) => item.id === row.id))
+      .filter((row): row is DocumentItem => row !== undefined)
   } catch (error) {
     ElMessage.error(extractErrorMessage(error))
   }
+}
+
+/** 批量操作后清掉勾选。不清的话按钮还在，再点一次会把刚排队的文档重复投递
+ *  （PENDING 不在后端的「处理中」集合里，第二次不会 409） */
+function clearSelection(): void {
+  tableRef.value?.clearSelection()
+  selected.value = []
 }
 
 function stopPolling(): void {
@@ -226,6 +243,7 @@ async function batchReingest(): Promise<void> {
   } else {
     ElMessage.warning(`${ok} 个成功，${failures.length} 个失败：${failures.join('；')}`)
   }
+  clearSelection()
   await refresh()
 }
 
@@ -258,6 +276,7 @@ async function batchRemove(): Promise<void> {
   } else {
     ElMessage.warning(`${ok} 个成功，${failures.length} 个失败：${failures.join('；')}`)
   }
+  clearSelection()
   await refresh()
 }
 
@@ -341,6 +360,7 @@ onUnmounted(stopPolling)
          row-key 让表格按 id 记住勾选，reserve-selection 才生效。 -->
     <el-table
       v-loading="loading"
+      ref="tableRef"
       :data="items"
       border
       row-key="id"
