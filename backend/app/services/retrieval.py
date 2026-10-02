@@ -128,6 +128,20 @@ async def retrieve(
 
     ranked: list[RetrievedChunk] = []
     for hit in hits:
+        # 越界与负索引一律丢弃。重排是**外部服务**，它给的 index 是它说的，
+        # 不是我们保证的。不拦的话：正越界抛 IndexError，一路冒到路由的兜底
+        # except 变成「问答服务暂时不可用」；负索引更糟——Python 不报错，
+        # 静默从末尾取一条，用户拿到引用了错文档的答案且毫无迹象。
+        # 放在分数过滤之前：脏数据必须每次都记下来，不能被阈值悄悄吃掉
+        if not 0 <= hit.index < len(candidates):
+            log_event(
+                "rerank_index_out_of_range",
+                level=logging.ERROR,
+                kb_id=str(kb_id),
+                index=hit.index,
+                candidate_count=len(candidates),
+            )
+            continue
         if hit.score < settings.rerank_min_score:
             continue
         candidate = candidates[hit.index]
