@@ -16,7 +16,9 @@ from typing import Protocol
 from fastapi import HTTPException, Request, status
 
 from app.db import engine
+from app.services.chat import ChatClient, build_chat_client
 from app.services.embedding import Embedder, EmbeddingClient
+from app.services.rerank import Reranker, build_reranker
 from app.services.vector_store import EmbeddingBridge, VectorStore
 from app.storage.objects import ObjectStore, build_object_store
 
@@ -45,6 +47,14 @@ def get_object_store() -> ObjectStore:
 
 def get_embedder() -> Embedder:
     return EmbeddingClient()
+
+
+def get_reranker() -> Reranker:
+    return build_reranker()
+
+
+def get_chat_client() -> ChatClient:
+    return build_chat_client()
 
 
 def get_vector_store() -> VectorStore:

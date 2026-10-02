@@ -5,7 +5,7 @@ from fastapi import FastAPI
 
 from app.logging_setup import configure_logging
 from app.providers import ArqTaskQueue
-from app.routers import auth, documents, knowledge_bases, users
+from app.routers import auth, chat, documents, knowledge_bases, users
 from app.seed import ensure_admin_user
 from app.worker import WorkerSettings
 
@@ -32,6 +32,7 @@ app.include_router(users.router, prefix="/api/users", tags=["用户"])
 app.include_router(knowledge_bases.router, prefix="/api/kbs", tags=["知识库"])
 app.include_router(documents.kb_router, prefix="/api/kbs", tags=["文档"])
 app.include_router(documents.router, prefix="/api/documents", tags=["文档"])
+app.include_router(chat.router, prefix="/api", tags=["问答"])
 
 
 @app.get("/api/health")

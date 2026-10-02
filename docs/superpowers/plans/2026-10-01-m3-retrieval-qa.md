@@ -840,7 +840,7 @@ async def retrieve(
 - [ ] **Step 4: 运行，确认通过**
 
 Run: `cd backend && .venv/Scripts/pytest tests/test_retrieval.py -v`
-Expected: 15 passed
+Expected: 13 passed
 
 - [ ] **Step 5: 全量回归**
 
@@ -1118,7 +1118,7 @@ Expected: 15 passed
 - [ ] **Step 5: 全量回归**
 
 Run: `cd backend && .venv/Scripts/pytest -q`
-Expected: 203 passed（190 + 13）
+Expected: 205 passed（190 + 15）
 
 - [ ] **Step 6: 提交**
 
