@@ -258,6 +258,9 @@ async def test_top_n_is_clamped_to_the_document_count():
 Run: `cd backend && .venv/Scripts/pytest tests/test_rerank.py -v`
 Expected: FAIL — `ModuleNotFoundError: No module named 'app.services.rerank'`
 
+**测试陷阱**：`test_sends_the_documented_request_shape` 用了 2 个文档却断言 `top_n == 5`，
+会被 `min(self._top_n, len(documents))` 钳位成 2。**文档数至少要 ≥ 5**才能让 top_n=5 不被截短。
+
 - [ ] **Step 5: 加配置项**
 
 在 `backend/app/config.py` 的 `Settings` 类里，`rerank_api_key` 之后插入：
@@ -422,7 +425,7 @@ def build_reranker() -> DashScopeReranker:
 - [ ] **Step 7: 运行，确认通过**
 
 Run: `cd backend && .venv/Scripts/pytest tests/test_rerank.py -v`
-Expected: 11 passed
+Expected: 10 passed
 
 - [ ] **Step 8: 更新 .env.example**
 
@@ -1316,7 +1319,7 @@ def _render_tokens(question: str, chunks: list[RetrievedChunk]) -> int:
 - [ ] **Step 4: 运行，确认通过**
 
 Run: `cd backend && .venv/Scripts/pytest tests/test_prompt.py -v`
-Expected: 11 passed
+Expected: 10 passed
 
 - [ ] **Step 5: 全量回归**
 
@@ -1588,7 +1591,7 @@ def build_chat_client() -> ChatClient:
 - [ ] **Step 4: 运行，确认通过**
 
 Run: `cd backend && .venv/Scripts/pytest tests/test_chat_client.py -v`
-Expected: 11 passed
+Expected: 10 passed
 
 - [ ] **Step 5: 全量回归**
 
