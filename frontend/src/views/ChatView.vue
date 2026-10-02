@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import { extractErrorMessage } from '@/api/client'
 import { streamChat } from '@/api/chat'
+import type { ChatDoneData } from '@/api/chat'
 import { listKnowledgeBases } from '@/api/knowledgeBase'
 import { useChatStore } from '@/stores/chat'
 import type { KnowledgeBase } from '@/types'
@@ -55,9 +56,7 @@ async function send(): Promise<void> {
           chat.replaceLast({ sources })
         },
         onToken: (text) => chat.appendToLast(text),
-        onDone: (data) => {
-          chat.replaceLast({ streaming: false, requestId: data.request_id })
-        },
+        onDone: handleDone,
         onError: (detail) => {
           // 保留已收到的文本，只补一条错误提示——用户至少能看到半句答案
           chat.replaceLast({ streaming: false, error: detail })
@@ -80,6 +79,16 @@ function stop(): void {
   chat.streaming = false
 }
 
+function formatMs(ms?: number): string {
+  if (ms === undefined) return '—'
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
+}
+
+function handleDone(data: ChatDoneData): void {
+  chat.setMeta(data)
+  chat.replaceLast({ streaming: false, requestId: data.request_id })
+}
+
 function onEnter(event: KeyboardEvent): void {
   // 中文输入法组词时按回车是「选词」而不是「发送」。不挡住的话，
   // 用户还没选完字就把半句话发出去了。keyCode 229 是老输入法的兜底信号
@@ -99,6 +108,31 @@ onUnmounted(() => controller?.abort())
         <el-option v-for="kb in knowledgeBases" :key="kb.id" :label="kb.name" :value="kb.id" />
       </el-select>
       <el-tag v-if="degraded" type="warning" size="small">重排服务不可用，已按向量相似度排序</el-tag>
+
+      <el-popover v-if="chat.lastMeta" placement="bottom-start" trigger="hover" :width="260">
+        <template #reference>
+          <el-tag type="info" size="small">
+            命中 {{ chat.lastMeta.hit_count }} 条 · 检索
+            {{ formatMs(chat.lastMeta.retrieve_ms) }} · 生成
+            {{ formatMs(chat.lastMeta.generate_ms) }}
+          </el-tag>
+        </template>
+        <div class="chat-meta-detail">
+          <div>重排后送入 prompt：{{ chat.lastMeta.hit_count }} 条切片</div>
+          <div>最高相关度：{{ chat.lastMeta.top_score ?? '—' }}</div>
+          <div>检索耗时：{{ formatMs(chat.lastMeta.retrieve_ms) }}</div>
+          <div>生成耗时：{{ formatMs(chat.lastMeta.generate_ms) }}</div>
+          <div>重排消耗：{{ chat.lastMeta.rerank_tokens ?? '—' }} tokens</div>
+          <div>
+            对话消耗：{{ chat.lastMeta.prompt_tokens ?? '—' }} +
+            {{ chat.lastMeta.completion_tokens ?? '—' }} tokens
+          </div>
+        </div>
+      </el-popover>
+
+      <el-button link type="primary" :disabled="chat.streaming" @click="chat.reset()">
+        清空对话
+      </el-button>
     </div>
 
     <div class="chat-messages">
@@ -150,6 +184,12 @@ onUnmounted(() => controller?.abort())
 
 .chat-kb-select {
   width: 260px;
+}
+
+.chat-meta-detail {
+  font-size: 13px;
+  line-height: 1.9;
+  color: var(--el-text-color-regular);
 }
 
 .chat-messages {

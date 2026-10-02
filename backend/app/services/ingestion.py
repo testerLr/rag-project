@@ -152,8 +152,10 @@ async def _ingest(
     await _set_status(session, document, DocumentStatus.EMBEDDING)
 
     async def _report_embed_progress(done: int, total: int) -> None:
-        # 45 → 95 留给嵌入，最后 5 点留给写库
-        document.progress = 45 + int(50 * done / total) if total else 45
+        # 45 → 95 留给嵌入，最后 5 点留给写库。
+        # min(95, ...) 是防呆：这里假设嵌入端返回的条数不超过输入条数，
+        # 一旦某个实现违约，进度会越过 100 跑到界面上
+        document.progress = min(95, 45 + int(50 * done / total)) if total else 45
         await session.commit()
 
     with step_timer("embed", **fields) as metrics:
