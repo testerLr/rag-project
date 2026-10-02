@@ -349,7 +349,7 @@ onUnmounted(stopPolling)
       <el-table-column
         type="selection"
         width="46"
-        reserve-selection
+        :reserve-selection="true"
         :selectable="isSelectable"
       />
       <el-table-column prop="name" label="名称" min-width="200" show-overflow-tooltip />
