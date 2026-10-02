@@ -125,3 +125,35 @@ async def test_model_name_reaches_the_api():
     client, stub = _client([None])
     await client.embed(["甲"])
     assert stub.models == ["stub-model"]
+
+
+async def test_reports_progress_after_each_batch():
+    seen: list[tuple[int, int]] = []
+
+    async def on_progress(done: int, total: int) -> None:
+        seen.append((done, total))
+
+    client, _ = _client([], batch_size=2)
+    await client.embed(["a", "b", "c", "d", "e"], on_progress=on_progress)
+
+    # 5 条、批次 2 → 回调 3 次；最后一批只报实际处理的条数，不补齐成 6
+    assert seen == [(2, 5), (4, 5), (5, 5)]
+
+
+async def test_embed_without_a_callback_still_works():
+    client, _ = _client([], batch_size=2)
+    vectors = await client.embed(["a", "b"])
+    assert len(vectors) == 2
+
+
+async def test_no_progress_callback_when_there_is_nothing_to_embed():
+    seen: list[tuple[int, int]] = []
+
+    async def on_progress(done: int, total: int) -> None:
+        seen.append((done, total))
+
+    client, _ = _client([], batch_size=2)
+    await client.embed([], on_progress=on_progress)
+
+    # 空输入早返回，不该报一个 (0, 0)——那会让摄取侧算除零
+    assert seen == []

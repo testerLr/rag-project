@@ -48,7 +48,7 @@
 rag-project/
 ├── backend/
 │   ├── alembic/versions/
-│   │   └── 0003_add_document_progress.py        # 新建：加 progress 列
+│   │   └── 0004_add_document_progress.py        # 新建：加 progress 列
 │   ├── app/
 │   │   ├── models/document.py                    # 修改：Document.progress
 │   │   ├── schemas/document.py                   # 修改：DocumentRead.progress
@@ -103,13 +103,15 @@ store 只留给跨页面共享的东西——M3 的 chat store 存在是因为�
 
 - [ ] **Step 1: 写迁移**
 
-新建 `backend/alembic/versions/0003_add_document_progress.py`。
+新建 `backend/alembic/versions/0004_add_document_progress.py`。
 **手写**，因为 autogenerate 需要活库（见 CLAUDE.md 迁移一节）。
 先打开 `0002_enable_pgvector.py` 抄它的 `revision` / `down_revision` 写法，
-把 `down_revision` 指向 0002 的 revision id（文件里写的是字符串，照抄）。
+把 `down_revision` 指向**当前 head** 的 revision id。
+**动手前先跑 `alembic heads` 确认**——M2 已经占用了 0003（`0003_documents_chunks.py`），
+新建的是 0004。
 
 ```python
-"""add documents.progress
+"""文档摄取进度
 
 问答/前端都要「嵌入中(45%)」这种进度，靠 status 推不出来，
 必须是后端算好落库的值。
@@ -121,8 +123,8 @@ server_default="0" 而非仅 default：已有行在 ALTER TABLE 时必须拿到�
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0003"
-down_revision = "0002"
+revision = "0004"
+down_revision = "0003"
 branch_labels = None
 depends_on = None
 
@@ -140,8 +142,9 @@ def downgrade() -> None:
     op.drop_column("documents", "progress")
 ```
 
-> `revision = "0003"` / `down_revision = "0002"` 必须与 0002 文件里的
-> `revision` 字符串**完全一致**。动手前先 `cat` 一遍 0002 确认。
+> 上面两行必须与 `alembic heads` / `alembic history` 的输出一致。
+> 写错会让 `alembic upgrade head` 直接报「Revision 0004 is present more than once」
+> 或把链断成两个 head——**每次加迁移都先跑一次 `alembic history` 确认是单链**。
 
 - [ ] **Step 2: 改模型与 schema**
 
@@ -432,7 +435,7 @@ Run: `cd backend && .venv/Scripts/python.exe -m pytest tests/test_ingestion.py t
 - [ ] **Step 11: 提交**
 
 ```bash
-git add backend/alembic/versions/0003_add_document_progress.py backend/app/models/document.py backend/app/schemas/document.py backend/app/services/embedding.py backend/app/services/ingestion.py backend/tests/fakes.py backend/tests/test_embedding.py backend/tests/test_ingestion.py
+git add backend/alembic/versions/0004_add_document_progress.py backend/app/models/document.py backend/app/schemas/document.py backend/app/services/embedding.py backend/app/services/ingestion.py backend/tests/fakes.py backend/tests/test_embedding.py backend/tests/test_ingestion.py
 git commit -m "feat: 文档摄取进度字段与分批上报"
 ```
 

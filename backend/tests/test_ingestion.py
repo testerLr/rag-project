@@ -205,11 +205,12 @@ async def test_status_moves_through_the_intermediate_states(session, session_fac
 
     original = deps.embedder.embed
 
-    async def _spy(texts):
+    async def _spy(texts, **kwargs):
         async with session_factory() as s:
             doc = await s.get(Document, document_id)
             seen.append(doc.status)
-        return await original(texts)
+        # 透传 kwargs：摄取侧现在会带 on_progress 回调
+        return await original(texts, **kwargs)
 
     kb, document, key, _ = await _seed(session, content=b"content to embed", filename="a.txt")
     document_id = document.id
@@ -243,3 +244,53 @@ async def test_url_document_with_empty_extraction_fails(session, session_factory
     refreshed = await _reload(session_factory, document.id)
     assert refreshed.status == DocumentStatus.FAILED.value
     assert "正文" in refreshed.error_message
+
+
+async def test_progress_reaches_100_when_ready(session, session_factory, deps, store):
+    kb, document, key, _ = await _seed(session, content=b"content to embed", filename="a.txt")
+    await store.put(key, b"content to embed")
+
+    await run_ingestion(deps, document.id)
+
+    refreshed = await _reload(session_factory, document.id)
+    assert refreshed.status == DocumentStatus.READY.value
+    assert refreshed.progress == 100
+
+
+async def test_embedding_stage_reports_progress_at_least_45(
+    session, session_factory, deps, store
+):
+    seen: list[int] = []
+    original = deps.embedder.embed
+
+    async def _spy(texts, **kwargs):
+        async with session_factory() as s:
+            doc = await s.get(Document, document_id)
+            seen.append(doc.progress)
+        return await original(texts, **kwargs)
+
+    kb, document, key, _ = await _seed(session, content=b"content to embed", filename="a.txt")
+    document_id = document.id
+    await store.put(key, b"content to embed")
+    deps.embedder.embed = _spy
+
+    await run_ingestion(deps, document_id)
+
+    # 进入嵌入的那一刻就该是 45；FakeEmbedder 只调一次 on_progress，
+    # 所以这里只钉下界，不断言精确值
+    assert seen and min(seen) >= 45
+
+
+async def test_failed_embedding_keeps_the_progress_it_reached(
+    session, session_factory, deps, store
+):
+    kb, document, key, _ = await _seed(session, content=b"content to embed", filename="a.txt")
+    await store.put(key, b"content to embed")
+    deps.embedder.fail_with = EmbeddingError("嵌入模型 API Key 无效或已过期")
+
+    await run_ingestion(deps, document.id)
+
+    refreshed = await _reload(session_factory, document.id)
+    assert refreshed.status == DocumentStatus.FAILED.value
+    # **失败不清零**：用户要看出它卡在哪一步，0% 会让「重试」看起来是唯一的出路
+    assert refreshed.progress == 45

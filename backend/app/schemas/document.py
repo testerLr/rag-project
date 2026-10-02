@@ -21,6 +21,7 @@ class DocumentRead(BaseModel):
     mime_type: str | None
     size_bytes: int
     status: str
+    progress: int
     error_message: str | None
     chunk_count: int
     token_count: int
