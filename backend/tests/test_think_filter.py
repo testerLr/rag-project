@@ -70,6 +70,19 @@ def test_partial_opening_tag_is_held_then_released_when_it_is_not_think():
     assert _feed_all(["<thi", "s is not a tag"]) == "<this is not a tag"
 
 
+def test_flush_releases_a_held_partial_tag_prefix():
+    # 流在半个开标签处断掉。没有下一个事件来证明它不是标签，
+    # 那它就是正文——flush() 不能把它吞掉
+    assert _feed_all(["答案 3 <"]) == "答案 3 <"
+
+
+def test_empty_delta_is_a_no_op():
+    stripper = ThinkStripper()
+    assert stripper.feed("") == ""
+    assert stripper.feed("答案") == "答案"
+    assert stripper.flush() == ""
+
+
 def test_strip_think_one_shot_matches_the_streaming_version():
     assert strip_think("<think>独白</think>正文") == "正文"
     assert strip_think("没有思考过程") == "没有思考过程"

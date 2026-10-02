@@ -1,14 +1,14 @@
-"""剥离大模型内联的 <think> 思考过程。
+"""剥离 MiniMax-M3 内联的 <think> 思考过程。
 
-实测（设计文档 7.3）：大模型把思考过程**内联在 content 字段里**，
+实测（设计文档 7.3）：MiniMax-M3 把思考过程**内联在 content 字段里**，
 不是独立的 reasoning_content；thinking={"type":"disabled"} 也关不掉它。
 
     content: '<think>用户问的是…</think>\n\n2'
 
 所以后端必须在流式转发时剥掉，否则用户会在回答框里看到模型的内心独白。
 
-**不能等全文拼完再正则**：SSE 的 token 事件是增量的，<think> 和 </think>
-会被切在任意两个事件之间（极端情况 <thi 一个事件、nk> 下一个）。
+**不能等全文拼完再正则**：SSE 的 token 事件是增量的，`<think>` 和 `</think>`
+会被切在任意两个事件之间（极端情况 `<thi` 一个事件、`nk>` 下一个）。
 所以这里是一个跨事件的增量状态机。
 
 三种状态：
@@ -23,7 +23,6 @@
 上游换成不带 think 标签的模型（如 qwen-plus）时，这个状态机自然退化为直通，
 不需要改代码。
 """
-
 
 _OPEN_TAG = "<think>"
 _CLOSE_TAG = "</think>"
@@ -94,8 +93,10 @@ class ThinkStripper:
                 self._stripped_any = True
                 continue
 
-            # 没有完整的开标签。检查尾巴是不是它的前缀
-            hold = self._partial_prefix_len(self._buffer, _OPEN_TAG)
+            # 没有完整的开标签。检查尾巴是不是它的前缀。
+            # final 时不再扣住——流已经结束，没有下一个事件来证明它是什么，
+            # 那它就是正文。扣下去会永远丢字（flush() 的契约就是吐出扣住的尾巴）
+            hold = 0 if final else self._partial_prefix_len(self._buffer, _OPEN_TAG)
             if hold:
                 out.append(self._buffer[:-hold])
                 self._buffer = self._buffer[-hold:]
