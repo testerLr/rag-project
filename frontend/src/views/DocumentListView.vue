@@ -17,6 +17,7 @@ import {
   hasInFlight,
   isInFlight,
   progressPercent,
+  selectableDocuments,
   statusLabel,
   statusTagType,
 } from '@/utils/documentStatus'
@@ -52,9 +53,7 @@ let timer: ReturnType<typeof setInterval> | null = null
 const polling = computed(() => hasInFlight(items.value))
 
 // 正在处理的文档不能被重试（后端会 409），所以也不允许被勾选
-const selectableSelected = computed(() =>
-  selected.value.filter((row) => !isInFlight(row.status)),
-)
+const selectableSelected = computed(() => selectableDocuments(selected.value))
 
 async function load(): Promise<void> {
   try {
@@ -318,7 +317,11 @@ onUnmounted(stopPolling)
     </div>
 
     <div v-if="selected.length > 0" class="doc-batch">
-      <span>已选 {{ selected.length }} 个（可操作 {{ selectableSelected.length }} 个）</span>
+      <span>
+        已选 {{ selected.length }} 个<template v-if="selected.length > selectableSelected.length">
+          ，其中 {{ selected.length - selectableSelected.length }} 个正在处理、暂不可操作</template
+        >
+      </span>
       <el-button size="small" :disabled="selectableSelected.length === 0" @click="batchReingest">
         批量重新摄取
       </el-button>
@@ -332,8 +335,23 @@ onUnmounted(stopPolling)
       </el-button>
     </div>
 
-    <el-table v-loading="loading" :data="items" border @selection-change="onSelectionChange">
-      <el-table-column type="selection" width="46" :selectable="isSelectable" />
+    <!-- row-key + reserve-selection 是必须的：轮询每 2 秒整体替换 items，
+         Element Plus 在数据数组换引用时会 clearSelection()，勾选会被清空——
+         而「刚上传完还在处理时批量操作」正是这个功能存在的理由。
+         row-key 让表格按 id 记住勾选，reserve-selection 才生效。 -->
+    <el-table
+      v-loading="loading"
+      :data="items"
+      border
+      row-key="id"
+      @selection-change="onSelectionChange"
+    >
+      <el-table-column
+        type="selection"
+        width="46"
+        reserve-selection
+        :selectable="isSelectable"
+      />
       <el-table-column prop="name" label="名称" min-width="200" show-overflow-tooltip />
       <el-table-column label="来源" width="80">
         <template #default="{ row }">
@@ -391,7 +409,7 @@ onUnmounted(stopPolling)
     <el-dialog v-model="urlDialogVisible" title="添加网页链接" width="520px">
       <el-form label-position="top" @submit.prevent="submitUrl">
         <el-form-item label="网址" required>
-          <el-input v-model="urlForm.url" placeholder="https://..." />
+          <el-input v-model="urlForm.url" placeholder="https://..." maxlength="2048" />
         </el-form-item>
         <el-form-item label="显示名称">
           <el-input v-model="urlForm.name" placeholder="留空则使用网址本身" maxlength="255" />

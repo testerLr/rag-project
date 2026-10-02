@@ -5,7 +5,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { extractErrorMessage } from '@/api/client'
 import { createUser, listUsers, updateUser } from '@/api/users'
 import { useAuthStore } from '@/stores/auth'
-import type { UserInfo, UserRole } from '@/types'
+import type { UserInfo, UserRole, UserUpdatePayload } from '@/types'
 
 const auth = useAuthStore()
 
@@ -60,10 +60,24 @@ function openCreate(): void {
 }
 
 async function submitCreate(): Promise<void> {
+  // 前端先校验，且规则与后端 app/schemas/user.py 对齐。
+  // **不校验的话用户看到的是 pydantic 的英文**（"String should have at least
+  // 3 characters"）——后端 422 的 detail[0].msg 会被 extractDetail 原样展示。
+  // 这不是给后端脸色看：后端仍是唯一裁判，这里只是把话说明白。
+  const username = form.username.trim()
+  if (username.length < 3 || username.length > 64) {
+    ElMessage.warning('用户名需要 3–64 个字符')
+    return
+  }
+  if (form.password.length < 8 || form.password.length > 128) {
+    ElMessage.warning('密码需要 8–128 位')
+    return
+  }
+
   saving.value = true
   try {
     await createUser({
-      username: form.username.trim(),
+      username,
       password: form.password,
       role: form.role,
     })
@@ -77,14 +91,15 @@ async function submitCreate(): Promise<void> {
   }
 }
 
-async function patch(user: UserInfo, payload: Record<string, unknown>): Promise<void> {
+async function patch(user: UserInfo, payload: UserUpdatePayload): Promise<void> {
   try {
-    await updateUser(user.id, payload)
+    // 后端返回改后的用户，直接替换那一行——省掉一次全量重拉和随之而来的转圈
+    const updated = await updateUser(user.id, payload)
+    users.value = users.value.map((u) => (u.id === updated.id ? updated : u))
     ElMessage.success('已保存')
   } catch (error) {
     ElMessage.error(extractErrorMessage(error))
-  } finally {
-    // 无论成功失败都重拉：失败时乐观改过的 UI 必须回到服务端的真实状态
+    // 失败时重拉：控件绑的是服务端的值，但列表本身可能已经过期
     await load()
   }
 }

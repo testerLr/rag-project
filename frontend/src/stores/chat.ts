@@ -11,7 +11,7 @@ export const useChatStore = defineStore('chat', () => {
   // 页面要的是「本次检索」，留历史只会让人分不清是哪一次
   const lastMeta = ref<ChatDoneData | null>(null)
 
-  function setMeta(data: ChatDoneData): void {
+  function setMeta(data: ChatDoneData | null): void {
     lastMeta.value = data
   }
 

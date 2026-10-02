@@ -43,6 +43,9 @@ async function send(): Promise<void> {
   chat.append({ role: 'assistant', content: '', sources: [], streaming: true, error: null, requestId: null })
   chat.streaming = true
   degraded.value = false
+  // 清掉上一次的摘要：不清的话新问题还在生成时，顶部显示的是**上一次**的
+  // 命中数与耗时，「本次检索」这个说法就撒谎了
+  chat.setMeta(null)
 
   controller = new AbortController()
 

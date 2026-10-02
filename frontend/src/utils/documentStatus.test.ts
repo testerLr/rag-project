@@ -6,6 +6,7 @@ import {
   hasInFlight,
   isInFlight,
   progressPercent,
+  selectableDocuments,
   statusLabel,
   statusTagType,
 } from './documentStatus'
@@ -84,5 +85,23 @@ describe('progressPercent', () => {
   it('失败的文档保留它失败时的进度', () => {
     // 用户要看出它卡在哪一步，而不是被清零
     expect(progressPercent(item('failed', 45))).toBe(45)
+  })
+})
+
+describe('selectableDocuments', () => {
+  it('过滤掉正在处理的文档，其余原样保留', () => {
+    const rows = [
+      item('ready'),
+      item('parsing'),
+      item('failed'),
+      item('embedding'),
+      item('pending'),
+    ]
+    // pending 也是中间态（排队中），一样不能重试
+    expect(selectableDocuments(rows).map((r) => r.status)).toEqual(['ready', 'failed'])
+  })
+
+  it('全部在处理中时返回空——调用方据此置灰按钮', () => {
+    expect(selectableDocuments([item('parsing'), item('chunking')])).toEqual([])
   })
 })
