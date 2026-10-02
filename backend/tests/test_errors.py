@@ -77,7 +77,7 @@ def test_empty_error_list_still_returns_chinese():
     assert humanize_validation_errors([]) == "请求参数有误，请检查后重试"
 
 
-def test_non_utf8_friendly_input_does_not_raise():
+def test_weird_loc_entries_do_not_raise():
     # loc 里可能混进 int / 怪值；这个函数在异常处理器里跑，
     # 它自己抛异常会变成 500 —— 比原来的 422 还糟
     assert humanize_validation_errors([{"type": "missing", "loc": [0, None]}])
