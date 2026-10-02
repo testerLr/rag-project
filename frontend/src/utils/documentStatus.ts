@@ -62,3 +62,32 @@ export function progressPercent(item: DocumentItem): number {
 export function selectableDocuments(rows: DocumentItem[]): DocumentItem[] {
   return rows.filter((row) => !isInFlight(row.status))
 }
+
+export interface BatchOutcome {
+  ok: boolean
+  message: string
+}
+
+/**
+ * 批量操作的结果 → 一句给用户看的话。
+ *
+ * **部分成功必须点名失败的那几条**：一把 `Promise.all` 炸掉之后只说「操作失败」，
+ * 用户不知道是哪几个没成，只能一个个重试。
+ *
+ * 返回 `ok` 让调用方决定用 ElMessage.success 还是 .warning——
+ * 全成功是绿色、有失败是黄色，这个区分本身就是信息。
+ */
+export function summarizeBatchResult(
+  action: string,
+  total: number,
+  failures: string[],
+): BatchOutcome {
+  const succeeded = total - failures.length
+  if (failures.length === 0) {
+    return { ok: true, message: `${action} ${succeeded} 个文档` }
+  }
+  return {
+    ok: false,
+    message: `${succeeded} 个成功，${failures.length} 个失败：${failures.join('；')}`,
+  }
+}
