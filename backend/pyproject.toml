@@ -5,7 +5,14 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    "sqlalchemy[asyncio]>=2.0.30",
+    # 上限 <2.1 是踩出来的：2.1.1 的 sql/_util_cy.cp312-win_amd64.pyd 在
+    # Windows 上加载失败（WinError 4551 / 0xc000007b），而且是**只有那一个文件**
+    # ——同一个轮子里的另外 7 个 pyd 都正常，从 PyPI 全新下载重装也一样。
+    # 症状是 `import sqlalchemy` 直接炸，看起来像代码坏了，实际是环境。
+    # 想解除这个上限前，先跑一遍：
+    #   python -c "import sqlalchemy"
+    # 在目标机器上能过，再动。
+    "sqlalchemy[asyncio]>=2.0.30,<2.1",
     "asyncpg>=0.29",
     "alembic>=1.13",
     "pydantic>=2.7",
