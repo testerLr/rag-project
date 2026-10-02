@@ -1,8 +1,11 @@
 from contextlib import asynccontextmanager
 
 from arq import create_pool
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
+from app.errors import humanize_validation_errors
 from app.logging_setup import configure_logging
 from app.providers import ArqTaskQueue
 from app.routers import auth, chat, documents, knowledge_bases, users
@@ -26,6 +29,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="RAG 知识库平台", lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """把 FastAPI 默认的英文校验错误换成中文。
+
+    返回的 detail 是**字符串**而不是原生的数组。前端的 `extractDetail` 两种都认，
+    所以这不破坏任何调用方；而其他消费方（curl、日志）读到的至少是一句能看懂的话。
+
+    前端的前置校验是体验，不是防线——任何直接调 API 的路径都会走到这里。
+    """
+    return JSONResponse(
+        status_code=422,
+        content={"detail": humanize_validation_errors(exc.errors())},
+    )
 
 app.include_router(auth.router, prefix="/api/auth", tags=["认证"])
 app.include_router(users.router, prefix="/api/users", tags=["用户"])
