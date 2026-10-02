@@ -186,8 +186,22 @@ async def test_reports_rerank_timing_and_token_usage_for_cost_tracking():
 
 async def test_rerank_tokens_is_none_when_the_vendor_omits_usage():
     # 厂商不返回用量时不能编一个 0——那会让成本统计无声地变成错的
-    result_reranker = _FakeReranker()
-    assert getattr(result_reranker, "last_usage", None) is None
+    class _UnmeteredReranker:
+        last_usage = None
+
+        async def rerank(self, query, documents):
+            return [RerankHit(index=0, score=0.9)]
+
+    vectors = _FakeVectors([(_doc("甲"), 0.1)])
+    result = await retrieve(
+        kb_id=uuid.uuid4(),
+        question="问题",
+        vectors=vectors,
+        reranker=_UnmeteredReranker(),
+    )
+
+    assert result.rerank_tokens is None
+    assert result.chunks, "重排成功但没报用量时，命中结果仍应正常返回"
 
 
 def test_no_hit_message_is_chinese_and_mentions_the_knowledge_base():

@@ -56,6 +56,12 @@ async def chat(
     kb = await session.get(KnowledgeBase, payload.kb_id)
     if kb is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="知识库不存在")
+    # 这个 session 是 yield 依赖，而 FastAPI 要等**整个响应体**发完才 teardown——
+    # 对这个流来说就是等几分钟（ChatClient 的 timeout 是 300s）。`session.get()`
+    # 顺带开了事务，会一直攥着池连接不放：问 15 次就把默认池（5 + 10 溢出）耗干，
+    # 登录、知识库列表这些接口跟着一起卡死。
+    # 查询已经做完、且没有未提交的写，立刻还回去。
+    await session.close()
 
     deps = QaDeps(vectors=vectors, reranker=reranker, chat=chat_client)
 
