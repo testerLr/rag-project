@@ -51,6 +51,16 @@ _UNKNOWN_ERROR_MESSAGE = "处理文档时发生未知错误，请重试；若反
 # 这些异常的 message 本身就是写给用户看的中文人话
 _USER_FACING_ERRORS = (ParseError, EmbeddingError, StorageError)
 
+# 阶段 → 进度。解析和切片都是一次同步调用，没有中间刻度；嵌入是分批的，
+# 45 → 95 由 on_progress 逐批推进（见 _ingest 第 4 步）。
+# FAILED 刻意缺席：失败时保留最后一次进度，清零会让「它卡在哪一步」这个信息丢掉。
+_STAGE_PROGRESS: dict[DocumentStatus, int | None] = {
+    DocumentStatus.PARSING: 15,
+    DocumentStatus.CHUNKING: 40,
+    DocumentStatus.EMBEDDING: 45,
+    DocumentStatus.FAILED: None,
+}
+
 
 @dataclass(frozen=True)
 class IngestionDeps:
@@ -140,8 +150,18 @@ async def _ingest(
 
     # ---- 4. embed ----
     await _set_status(session, document, DocumentStatus.EMBEDDING)
+
+    async def _report_embed_progress(done: int, total: int) -> None:
+        # 45 → 95 留给嵌入，最后 5 点留给写库。
+        # min(95, ...) 是防呆：这里假设嵌入端返回的条数不超过输入条数，
+        # 一旦某个实现违约，进度会越过 100 跑到界面上
+        document.progress = min(95, 45 + int(50 * done / total)) if total else 45
+        await session.commit()
+
     with step_timer("embed", **fields) as metrics:
-        vectors = await deps.embedder.embed([draft.content for draft in drafts])
+        vectors = await deps.embedder.embed(
+            [draft.content for draft in drafts], on_progress=_report_embed_progress
+        )
         _assert_dimension(vectors, kb.embedding_dim)
         metrics["vectors"] = len(vectors)
 
@@ -163,6 +183,7 @@ async def _ingest(
         )
 
         document.status = DocumentStatus.READY.value
+        document.progress = 100
         document.error_message = None
         document.chunk_count = len(chunks)
         document.token_count = sum(chunk.token_count for chunk in chunks)
@@ -219,13 +240,26 @@ def _build_vector_documents(document: Document, chunks: list[Chunk]) -> list[LCD
     ]
 
 
-async def _set_status(session: AsyncSession, document: Document, status: DocumentStatus) -> None:
+async def _set_status(
+    session: AsyncSession,
+    document: Document,
+    status: DocumentStatus,
+    *,
+    progress: int | None = None,
+) -> None:
     """立刻提交，让轮询接口能看见进度。
 
     不提交的话前端在整个摄取期间只会看到 pending，然后突然变 ready 或 failed，
     设计文档第 10 节要求的「解析中 / 切片中 / 嵌入中」就无从谈起。
+
+    progress 不传时按 `_STAGE_PROGRESS` 取阶段值；显式传则用传进来的
+    （嵌入阶段逐批推进用得上）。
     """
     document.status = status.value
+    if progress is not None:
+        document.progress = progress
+    elif _STAGE_PROGRESS.get(status) is not None:
+        document.progress = _STAGE_PROGRESS[status]
     await session.commit()
 
 

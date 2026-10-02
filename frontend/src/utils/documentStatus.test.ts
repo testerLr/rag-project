@@ -5,11 +5,13 @@ import {
   formatSize,
   hasInFlight,
   isInFlight,
+  progressPercent,
+  selectableDocuments,
   statusLabel,
   statusTagType,
 } from './documentStatus'
 
-function item(status: DocumentStatus): DocumentItem {
+function item(status: DocumentStatus, progress = 0): DocumentItem {
   return {
     id: '1',
     kb_id: 'k',
@@ -19,6 +21,7 @@ function item(status: DocumentStatus): DocumentItem {
     mime_type: null,
     size_bytes: 1,
     status,
+    progress,
     error_message: null,
     chunk_count: 0,
     token_count: 0,
@@ -61,5 +64,44 @@ describe('documentStatus', () => {
     expect(formatSize(512)).toBe('512 B')
     expect(formatSize(2048)).toBe('2.0 KB')
     expect(formatSize(5 * 1024 * 1024)).toBe('5.0 MB')
+  })
+})
+
+describe('progressPercent', () => {
+  it('原样透传后端的百分比', () => {
+    expect(progressPercent(item('embedding', 62))).toBe(62)
+  })
+
+  it('已完成一律是 100，哪怕后端字段是 0', () => {
+    // 迁移前建的文档 progress 是 0，靠 status 兜底
+    expect(progressPercent(item('ready', 0))).toBe(100)
+  })
+
+  it('越界值被夹到 0–100', () => {
+    expect(progressPercent(item('parsing', 130))).toBe(100)
+    expect(progressPercent(item('parsing', -5))).toBe(0)
+  })
+
+  it('失败的文档保留它失败时的进度', () => {
+    // 用户要看出它卡在哪一步，而不是被清零
+    expect(progressPercent(item('failed', 45))).toBe(45)
+  })
+})
+
+describe('selectableDocuments', () => {
+  it('过滤掉正在处理的文档，其余原样保留', () => {
+    const rows = [
+      item('ready'),
+      item('parsing'),
+      item('failed'),
+      item('embedding'),
+      item('pending'),
+    ]
+    // pending 也是中间态（排队中），一样不能重试
+    expect(selectableDocuments(rows).map((r) => r.status)).toEqual(['ready', 'failed'])
+  })
+
+  it('全部在处理中时返回空——调用方据此置灰按钮', () => {
+    expect(selectableDocuments([item('parsing'), item('chunking')])).toEqual([])
   })
 })

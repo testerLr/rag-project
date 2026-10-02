@@ -280,6 +280,7 @@ async def reingest_document(
         )
 
     document.status = DocumentStatus.PENDING.value
+    document.progress = 0
     document.error_message = None
     await session.commit()
     await session.refresh(document)

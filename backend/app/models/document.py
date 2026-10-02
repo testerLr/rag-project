@@ -48,6 +48,9 @@ class Document(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default=DocumentStatus.PENDING.value, index=True
     )
+    # 阶段进度 0–100。映射规则见 app/services/ingestion.py 的 _STAGE_PROGRESS：
+    # 解析/切片是单次调用、没有中间刻度，只有嵌入是分批可量化的
+    progress: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
     # 失败原因，中文人话，前端原样展示
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -62,11 +62,16 @@ class FakeEmbedder:
         self.fail_with = fail_with
         self.calls: list[list[str]] = []
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(self, texts: list[str], *, on_progress=None) -> list[list[float]]:
         self.calls.append(list(texts))
         if self.fail_with is not None:
+            # 在产出任何向量**之前**抛——摄取侧因此看不到嵌入阶段的中间进度，
+            # 这正是 test_failed_embedding_keeps_the_progress_it_reached 要的
             raise self.fail_with
-        return FakeEmbeddings(self.dim).embed_documents(texts)
+        vectors = FakeEmbeddings(self.dim).embed_documents(texts)
+        if on_progress is not None:
+            await on_progress(len(vectors), len(texts))
+        return vectors
 
 
 class FakeTaskQueue:

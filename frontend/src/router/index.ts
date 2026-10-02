@@ -34,6 +34,13 @@ const router = createRouter({
           // 文档管理是管理员功能（设计文档第 10 节）
           meta: { adminOnly: true },
         },
+        {
+          path: 'users',
+          name: 'users',
+          component: () => import('@/views/UserListView.vue'),
+          // 用户管理是管理员功能（设计文档第 10 节）
+          meta: { adminOnly: true },
+        },
       ],
     },
     {

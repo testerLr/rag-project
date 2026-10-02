@@ -2,10 +2,25 @@ import { TOKEN_KEY, extractDetail, handleUnauthorized } from './client'
 import type { SourceItem } from '@/types'
 import { SseParser } from '@/utils/sse'
 
+/** done 事件的载荷。字段与后端 app/services/qa.py 的 QaEvent("done", {...}) 一一对应；
+ *  除 request_id 外全部可选，因为后端将来加字段时前端不该跟着崩。 */
+export interface ChatDoneData {
+  request_id: string
+  answer: string
+  hit_count: number
+  top_score?: number | null
+  retrieve_ms?: number
+  generate_ms?: number
+  rerank_degraded?: boolean
+  prompt_tokens?: number | null
+  completion_tokens?: number | null
+  rerank_tokens?: number | null
+}
+
 export interface StreamChatHandlers {
   onSources: (sources: SourceItem[], degraded: boolean) => void
   onToken: (text: string) => void
-  onDone: (data: { request_id: string; answer: string; hit_count: number }) => void
+  onDone: (data: ChatDoneData) => void
   onError: (detail: string) => void
 }
 

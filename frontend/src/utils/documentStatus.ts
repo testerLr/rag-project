@@ -41,3 +41,24 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
+
+/**
+ * 进度条百分比。**不做平滑、不编造中间值**——后端只在嵌入阶段逐批推进，
+ * 其余阶段是台阶式跳动，如实透出即可。
+ */
+export function progressPercent(item: DocumentItem): number {
+  // 完成即 100：迁移前建的文档 progress 是 0，不能因此显示成「已完成 0%」
+  if (item.status === 'ready') return 100
+  return Math.min(100, Math.max(0, item.progress))
+}
+
+/**
+ * 从勾选的行里挑出**可以操作**的那些。
+ *
+ * 正在处理的文档不能重新摄取（后端 409），所以批量操作前必须过滤。
+ * 放在这里而不是组件里，是为了让「哪些能操作」这条规则可测——
+ * 它是批量功能的核心语义。
+ */
+export function selectableDocuments(rows: DocumentItem[]): DocumentItem[] {
+  return rows.filter((row) => !isInFlight(row.status))
+}

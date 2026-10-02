@@ -1,12 +1,13 @@
 """嵌入客户端。
 
 只用 OpenAI 兼容协议，所以换厂商是改配置不是改代码。但 **base_url 和 key
-必须来自 EMBEDDING_\* 那一套**——它和对话模型是两家厂商（设计文档 13 节），
-复用 LLM_* 会直接 401。
+必须来自 `EMBEDDING_*` 那一套**——它和对话模型是两家厂商（设计文档 13 节），
+复用 `LLM_*` 会直接 401。
 """
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from openai import AsyncOpenAI
@@ -22,8 +23,14 @@ class EmbeddingError(Exception):
     """嵌入失败。message 必须是中文人话，会写进 documents.error_message。"""
 
 
+# （已处理数, 总数）→ 协程。摄取侧用它把「嵌入中」的百分比写进 documents.progress
+ProgressCallback = Callable[[int, int], Awaitable[None]]
+
+
 class Embedder(Protocol):
-    async def embed(self, texts: list[str]) -> list[list[float]]: ...
+    async def embed(
+        self, texts: list[str], *, on_progress: ProgressCallback | None = None
+    ) -> list[list[float]]: ...
 
 
 class EmbeddingClient:
@@ -48,17 +55,25 @@ class EmbeddingClient:
             max_retries=0,
         )
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(
+        self, texts: list[str], *, on_progress: ProgressCallback | None = None
+    ) -> list[list[float]]:
         if not texts:
+            # 空输入直接早返回：不能报一个 (0, 0) 出去，那会让摄取侧算除零
             return []
         if not self._api_key:
             raise EmbeddingError(
                 "嵌入模型 API Key 未配置。这是服务端配置问题，不是文档问题，请联系管理员"
             )
 
+        total = len(texts)
         vectors: list[list[float]] = []
-        for start in range(0, len(texts), self._batch_size):
+        for start in range(0, total, self._batch_size):
             vectors.extend(await self._embed_batch(texts[start : start + self._batch_size]))
+            if on_progress is not None:
+                # 报 len(vectors) 而不是 start + 批次大小：批次中途抛错时
+                # 不会报出一个虚高的进度
+                await on_progress(len(vectors), total)
         return vectors
 
     async def _embed_batch(self, batch: list[str]) -> list[list[float]]:
