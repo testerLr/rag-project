@@ -2418,7 +2418,7 @@ git commit -m "feat: SSE 流式问答接口"
 
 - [ ] **Step 1: 加类型**
 
-在 `frontend/src/types/index.ts` 末尾追加：
+在 `frontend/src/types/index.ts` 末尾追加（与前文之间留一个空行）：
 
 ```ts
 export interface SourceItem {
@@ -2586,7 +2586,7 @@ Expected: 9 passed
 
 ```ts
 import { TOKEN_KEY } from './client'
-import type { ChatMessage, SourceItem } from '@/types'
+import type { SourceItem } from '@/types'
 import { SseParser } from '@/utils/sse'
 
 export interface StreamChatHandlers {
@@ -2787,7 +2787,7 @@ import { extractErrorMessage } from '@/api/client'
 import { streamChat } from '@/api/chat'
 import { listKnowledgeBases } from '@/api/knowledgeBase'
 import { useChatStore } from '@/stores/chat'
-import type { ChatMessage, KnowledgeBase } from '@/types'
+import type { KnowledgeBase } from '@/types'
 import CitationCard from '@/views/components/CitationCard.vue'
 
 const chat = useChatStore()

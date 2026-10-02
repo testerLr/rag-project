@@ -63,3 +63,24 @@ export interface DocumentUrlPayload {
   url: string
   name?: string | null
 }
+
+export interface SourceItem {
+  index: number
+  chunk_id: string
+  document_id: string
+  document_name: string
+  page_no: number | null
+  heading_path: string | null
+  content: string
+  similarity: number
+  rerank_score: number | null
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+  sources: SourceItem[]
+  streaming: boolean
+  error: string | null
+  requestId: string | null
+}

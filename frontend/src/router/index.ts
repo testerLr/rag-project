@@ -15,8 +15,13 @@ const router = createRouter({
     {
       path: '/',
       component: () => import('@/views/LayoutView.vue'),
-      redirect: { name: 'kbs' },
+      redirect: { name: 'chat' },
       children: [
+        {
+          path: 'chat',
+          name: 'chat',
+          component: () => import('@/views/ChatView.vue'),
+        },
         {
           path: 'kbs',
           name: 'kbs',
@@ -33,7 +38,7 @@ const router = createRouter({
     },
     {
       path: '/:pathMatch(.*)*',
-      redirect: { name: 'kbs' },
+      redirect: { name: 'chat' },
     },
   ],
 })
@@ -43,7 +48,7 @@ router.beforeEach(async (to) => {
   const hasToken = localStorage.getItem(TOKEN_KEY) !== null
 
   if (isPublic) {
-    return hasToken ? { name: 'kbs' } : true
+    return hasToken ? { name: 'chat' } : true
   }
 
   if (!hasToken) {
