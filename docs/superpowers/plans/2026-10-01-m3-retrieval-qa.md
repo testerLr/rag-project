@@ -840,7 +840,7 @@ async def retrieve(
 - [ ] **Step 4: 运行，确认通过**
 
 Run: `cd backend && .venv/Scripts/pytest tests/test_retrieval.py -v`
-Expected: 13 passed
+Expected: 15 passed
 
 - [ ] **Step 5: 全量回归**
 
@@ -942,6 +942,19 @@ def test_partial_opening_tag_is_held_then_released_when_it_is_not_think():
     # 输入以 "<thi" 结尾，不能立刻放行（可能变成 <think>），
     # 但下一个事件证明它不是 think 时，必须原样吐出来
     assert _feed_all(["<thi", "s is not a tag"]) == "<this is not a tag"
+
+
+def test_flush_releases_a_held_partial_tag_prefix():
+    # 流在半个开标签处断掉。没有下一个事件来证明它不是标签，
+    # 那它就是正文——flush() 不能把它吞掉
+    assert _feed_all(["答案 3 <"]) == "答案 3 <"
+
+
+def test_empty_delta_is_a_no_op():
+    stripper = ThinkStripper()
+    assert stripper.feed("") == ""
+    assert stripper.feed("答案") == "答案"
+    assert stripper.flush() == ""
 
 
 def test_strip_think_one_shot_matches_the_streaming_version():
@@ -1054,8 +1067,10 @@ class ThinkStripper:
                 self._stripped_any = True
                 continue
 
-            # 没有完整的开标签。检查尾巴是不是它的前缀
-            hold = self._partial_prefix_len(self._buffer, _OPEN_TAG)
+            # 没有完整的开标签。检查尾巴是不是它的前缀。
+            # final 时不再扣住——流已经结束，没有下一个事件来证明它是什么，
+            # 那它就是正文。扣下去会永远丢字（flush() 的契约就是吐出扣住的尾巴）
+            hold = 0 if final else self._partial_prefix_len(self._buffer, _OPEN_TAG)
             if hold:
                 out.append(self._buffer[:-hold])
                 self._buffer = self._buffer[-hold:]
@@ -1098,7 +1113,7 @@ def strip_think(text: str) -> str:
 - [ ] **Step 4: 运行，确认通过**
 
 Run: `cd backend && .venv/Scripts/pytest tests/test_think_filter.py -v`
-Expected: 13 passed
+Expected: 15 passed
 
 - [ ] **Step 5: 全量回归**
 
