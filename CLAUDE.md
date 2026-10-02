@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 An internal team tool: upload documents → chunk & embed → index into a vector DB → answer questions over them with RAG. FastAPI backend + Vue 3 frontend.
 
-**Phasing matters.** **M1–M4 are built**: skeleton (login/users/KB CRUD), ingestion (upload → parse → chunk → embed → pgvector, arq worker, document status machine), retrieval & QA (two-stage retrieval with rerank, `<think>` stripping, SSE streaming, citations), and the full frontend (drag-drop upload with progress, batch operations, QA page, user management). **M5 (收尾) is not started** — integration tests, deployment docs, `.env.example` polish.
+**All five milestones are built.** M1 skeleton (login/users/KB CRUD) → M2 ingestion (upload → parse → chunk → embed → pgvector, arq worker, document status machine) → M3 retrieval & QA (two-stage retrieval with rerank, `<think>` stripping, SSE streaming, citations) → M4 frontend (drag-drop upload with progress, batch operations, QA page, user management) → M5 close-out (integration tests, Chinese validation errors, deployment docs).
 
 Note what is *not* here: there is **no object-storage middleware**. Original files land on the local filesystem behind the `ObjectStore` protocol (`app/storage/objects.py`); MinIO was dropped on 2026-10-02 because the deployment environment could not pull the image. Also no `qa_logs` table — Q&A writes structured logs only, by design (design doc §5, "关于不建 qa_logs 表").
 
@@ -16,7 +16,9 @@ Authoritative docs:
 - `docs/superpowers/plans/2026-10-01-m2-ingestion.md` — M2
 - `docs/superpowers/plans/2026-10-01-m3-retrieval-qa.md` — M3
 - `docs/superpowers/plans/2026-10-02-m4-frontend-complete.md` — M4
-- `docs/M1-验收与中间件清单.md` — what middleware is needed, how to run it, and every verification still outstanding (§6 = M3, §7 = M4)
+- `docs/superpowers/plans/2026-10-02-m5-close-out.md` — M5
+- `docs/部署说明.md` — 新机器从零到能用，含 nginx 的 SSE 配置与故障排查表
+- `docs/M1-验收与中间件清单.md` — what middleware is needed, how to run it, and every verification still outstanding (§6 = M3, §7 = M4, §8 = M5)
 - `.superpowers/sdd/progress.md` — git-ignored working ledger: per-task history, every deferred verification, known residual issues
 
 ## Commands
@@ -75,13 +77,14 @@ Layered, one direction: `config` → `db` → `models` → `schemas` → `deps` 
 
 ### Rules the codebase enforces
 
-- Every API path is prefixed `/api`. Every error is FastAPI's `{"detail": "..."}` with `detail` as **Chinese natural language** — the frontend shows these strings to users verbatim, so English or code-like messages are a bug.
+- Every API path is prefixed `/api`. Every error is FastAPI's `{"detail": "..."}` with `detail` as **Chinese natural language** — the frontend shows these strings to users verbatim, so English or code-like messages are a bug. This includes 422s: `app/main.py` registers a `RequestValidationError` handler that runs pydantic's errors through `humanize_validation_errors()` (`app/errors.py`), so `detail` is a Chinese **string**, not FastAPI's default array. Front-end validation is UX, not the defence — new forms still get the backend's wording, so route any new validation error type through that mapping.
 - Roles are exactly `"admin"` / `"user"`, always via `UserRole.X.value`. Never write the literal.
 - `passlib` and `python-jose` are **banned** (unmaintained); use `pwdlib` and `PyJWT`.
 - UUID primary keys; `DateTime(timezone=True)` with `server_default=func.now()`.
 - Login must return the **same** message for unknown-username and wrong-password, and must check the password *before* `is_active`, so a wrong password cannot reveal that an account exists.
 - Permission model: knowledge bases are **shared**. Any logged-in user may read; only admins may create/update/delete. Documents follow the same split.
 - **`retrieve()` converts cosine distance to similarity once**, at `app/services/retrieval.py`, and the rest of the chain compares similarity (higher = better). Recall returns *distance*; the reranker returns *relevance*. They point in opposite directions and mixing them silently reorders results — the one place this is allowed to happen is that single line.
+- **The reranker's `index` is untrusted input.** It comes from an external service, so `retrieve()` bounds-checks it (`0 <= index < len(candidates)`) and drops out-of-range hits with an ERROR log. A too-large index used to raise `IndexError` out of the QA route; a **negative** one was worse — Python wraps it, so the answer cited the wrong chunk with no error at all. Never index the candidate list with a reranker result directly.
 - **Two score fields are logged for every question** (`hits[].similarity` and `hits[].rerank_score`). There is no `qa_logs` table by design, so the log line is the only way to tell "retrieval missed it" from "the model answered badly." Keep it complete.
 - Documents carry `progress` (0–100). It is **stage granularity**, not a smooth estimate: 15 parsing / 40 chunking / 45→95 by embedding batch / 100 ready. A failed document **keeps** the progress it reached so the UI can show where it died.
 - Users: `PATCH /api/users/{id}` refuses to deactivate the caller's own account (400) and refuses to remove the last active admin (409). The UI greys those controls out, but the backend is the only judge.
