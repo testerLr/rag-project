@@ -1,6 +1,6 @@
 """文档接口。
 
-上传路径只做四件事：校验 → 存档到 MinIO → 落库 → 投递任务，然后立刻返回。
+上传路径只做四件事：校验 → 存档到对象存储 → 落库 → 投递任务，然后立刻返回。
 解析、切片、嵌入全在 worker 里，所以上传一个 50MB 的 PDF 不会把这个请求拖住。
 
 分两个 router：文档既是知识库的子资源（列表、上传），自身又是个独立资源
@@ -142,7 +142,7 @@ async def upload_document(
             status_code=status.HTTP_409_CONFLICT, detail=_duplicate_detail(existing.name)
         )
 
-    # id 先生成出来，MinIO key 里要用；否则得先落库再回填 key，多一次写
+    # id 先生成出来，对象存储 key 里要用；否则得先落库再回填 key，多一次写
     document_id = uuid.uuid4()
     key = build_object_key(kb_id, document_id, filename)
     await store.put(key, data, content_type=file.content_type)
@@ -166,7 +166,7 @@ async def upload_document(
         # 并发兜底：两个请求可能同时通过上面的预检查，随后由 (kb_id, content_hash)
         # 唯一约束在这里抛出。勿删——常规路径走不到这里
         await session.rollback()
-        # 刚写进 MinIO 的那份成了孤儿，顺手清掉
+        # 刚写进对象存储的那份成了孤儿，顺手清掉
         try:
             await store.delete(key)
         except StorageError:
@@ -323,7 +323,7 @@ async def _cleanup_external(
     store: ObjectStore,
     vectors: VectorStore,
 ) -> None:
-    """清理 MinIO 与向量。失败只记日志——删除本身已经成功了，
+    """清理对象存储与向量。失败只记日志——删除本身已经成功了，
     不能因为清理失败就把 204 变成 500。"""
     try:
         await vectors.delete_document(kb_id, document_id)

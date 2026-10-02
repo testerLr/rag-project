@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import client, { TOKEN_KEY, extractErrorMessage, setUnauthorizedHandler } from './client'
+import client, {
+  TOKEN_KEY,
+  extractDetail,
+  extractErrorMessage,
+  handleUnauthorized,
+  setUnauthorizedHandler,
+} from './client'
 
 describe('客户端 token 拦截器', () => {
   beforeEach(() => {
@@ -82,5 +88,37 @@ describe('extractErrorMessage', () => {
     const error = { isAxiosError: true, response: { status: 500, data: {} } }
 
     expect(extractErrorMessage(error)).toBe('请求失败，请稍后重试')
+  })
+})
+
+describe('extractDetail（给不走 axios 的 fetch 调用方）', () => {
+  it('中文字符串原样返回', () => {
+    expect(extractDetail('知识库不存在', '兜底')).toBe('知识库不存在')
+  })
+
+  it('422 数组形状取第一项的 msg', () => {
+    expect(extractDetail([{ msg: '密码至少 8 位' }], '兜底')).toBe('密码至少 8 位')
+  })
+
+  it('取不到时用调用方给的兜底文案（各处的兜底不一样）', () => {
+    expect(extractDetail(undefined, '请求失败（HTTP 502）')).toBe('请求失败（HTTP 502）')
+    expect(extractDetail('', '兜底')).toBe('兜底')
+  })
+})
+
+describe('handleUnauthorized', () => {
+  it('清掉 token 并触发注入的跳登录回调', () => {
+    localStorage.setItem(TOKEN_KEY, 'expired')
+    const handler = vi.fn()
+    setUnauthorizedHandler(handler)
+
+    handleUnauthorized()
+
+    expect(localStorage.getItem(TOKEN_KEY)).toBeNull()
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('没注入回调时也不抛异常', () => {
+    expect(() => handleUnauthorized()).not.toThrow()
   })
 })

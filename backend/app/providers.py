@@ -4,7 +4,7 @@
 把存储、向量库、任务队列塞进去会让「加一个受保护路由前先读哪个文件」变得含糊。
 
 每个 provider 都是 FastAPI 依赖，测试用 dependency_overrides 覆盖它们，
-不需要 MinIO / pgvector / Redis 中任何一样跑起来。
+不需要对象存储 / pgvector / Redis 中任何一样跑起来。
 
 **不要给这些工厂加缓存**——`dependency_overrides` 是按依赖对象身份匹配的，
 `@lru_cache` 会让单测拿不到夹具传进来的替身，结果是单测串成「假环境的真接口」。
@@ -16,7 +16,9 @@ from typing import Protocol
 from fastapi import HTTPException, Request, status
 
 from app.db import engine
+from app.services.chat import ChatClient, build_chat_client
 from app.services.embedding import Embedder, EmbeddingClient
+from app.services.rerank import Reranker, build_reranker
 from app.services.vector_store import EmbeddingBridge, VectorStore
 from app.storage.objects import ObjectStore, build_object_store
 
@@ -45,6 +47,14 @@ def get_object_store() -> ObjectStore:
 
 def get_embedder() -> Embedder:
     return EmbeddingClient()
+
+
+def get_reranker() -> Reranker:
+    return build_reranker()
+
+
+def get_chat_client() -> ChatClient:
+    return build_chat_client()
 
 
 def get_vector_store() -> VectorStore:

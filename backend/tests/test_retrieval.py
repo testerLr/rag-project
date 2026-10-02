@@ -1,0 +1,209 @@
+import uuid
+
+import pytest
+from langchain_core.documents import Document as LCDocument
+
+from app.services.rerank import RerankError, RerankHit
+from app.services.retrieval import NO_HIT_MESSAGE, retrieve
+
+
+class _FakeVectors:
+    """替掉 VectorStore。返回 (文档, 余弦距离)，与 M2 search 的契约一致。"""
+
+    def __init__(self, hits: list[tuple[LCDocument, float]], *, explode: bool = False) -> None:
+        self._hits = hits
+        self._explode = explode
+        self.calls: list[tuple[uuid.UUID, str, int]] = []
+
+    async def search(self, kb_id, query, *, k, min_score=None):
+        self.calls.append((kb_id, query, k))
+        if self._explode:
+            raise RuntimeError("collection 挂了")
+        return self._hits
+
+
+class _FakeReranker:
+    def __init__(self, hits: list[RerankHit] | None = None, *, fail: Exception | None = None) -> None:
+        self._hits = hits
+        self._fail = fail
+        self.calls: list[tuple[str, list[str]]] = []
+
+    async def rerank(self, query: str, documents: list[str]) -> list[RerankHit]:
+        self.calls.append((query, list(documents)))
+        if self._fail is not None:
+            raise self._fail
+        return self._hits if self._hits is not None else [
+            RerankHit(index=i, score=1.0 - i * 0.1) for i in range(len(documents))
+        ]
+
+
+def _doc(text: str, *, chunk_id: str = "c1", page_no: int = 1, heading: str = "手册") -> LCDocument:
+    return LCDocument(
+        page_content=text,
+        metadata={
+            "chunk_id": chunk_id,
+            "document_id": str(uuid.uuid4()),
+            "document_name": "手册.pdf",
+            "page_no": page_no,
+            "heading_path": heading,
+        },
+    )
+
+
+async def test_returns_chunks_converted_from_distance_to_similarity():
+    # 距离 0.1 → 相似度 0.9，必须高于 min_score=0.35 而被保留
+    vectors = _FakeVectors([(_doc("命中内容"), 0.1)])
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=_FakeReranker()
+    )
+
+    assert len(result.chunks) == 1
+    assert result.chunks[0].similarity == pytest.approx(0.9)
+
+
+async def test_filters_out_low_similarity_candidates_before_reranking():
+    # 距离 0.8 → 相似度 0.2，低于默认阈值 0.35，应被丢掉且不进重排
+    vectors = _FakeVectors([(_doc("无关内容"), 0.8)])
+    reranker = _FakeReranker()
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=reranker
+    )
+
+    assert result.chunks == []
+    assert result.candidate_count == 0
+    assert reranker.calls == [], "候选集为空时不该调重排"
+
+
+async def test_requests_top_k_candidates_from_the_vector_store():
+    vectors = _FakeVectors([])
+    await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=_FakeReranker(), top_k=7
+    )
+    assert vectors.calls[0][2] == 7
+
+
+async def test_rerank_index_maps_back_to_the_candidate_not_the_rank():
+    # 重排说「第 1 篇最相关」——必须是 candidates[1]，不是 candidates[0]
+    candidates = [_doc("第一篇", chunk_id="a"), _doc("第二篇", chunk_id="b")]
+    vectors = _FakeVectors([(candidates[0], 0.1), (candidates[1], 0.2)])
+    reranker = _FakeReranker([RerankHit(index=1, score=0.99), RerankHit(index=0, score=0.5)])
+
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=reranker
+    )
+
+    assert result.chunks[0].chunk_id == "b"
+    assert result.chunks[0].rerank_score == 0.99
+
+
+async def test_carries_citation_fields_through():
+    vectors = _FakeVectors([(_doc("内容", chunk_id="c9", page_no=12, heading="部署 / 3.2"), 0.1)])
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=_FakeReranker()
+    )
+
+    chunk = result.chunks[0]
+    assert chunk.chunk_id == "c9"
+    assert chunk.page_no == 12
+    assert chunk.heading_path == "部署 / 3.2"
+    assert chunk.document_name == "手册.pdf"
+
+
+async def test_drops_chunks_below_the_rerank_threshold():
+    vectors = _FakeVectors([(_doc("甲", chunk_id="a"), 0.1), (_doc("乙", chunk_id="b"), 0.15)])
+    reranker = _FakeReranker(
+        [RerankHit(index=0, score=0.9), RerankHit(index=1, score=0.001)]
+    )
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=reranker
+    )
+
+    assert [chunk.chunk_id for chunk in result.chunks] == ["a"]
+
+
+async def test_degrades_to_vector_order_when_rerank_fails():
+    vectors = _FakeVectors([(_doc("甲", chunk_id="a"), 0.1), (_doc("乙", chunk_id="b"), 0.2)])
+    reranker = _FakeReranker(fail=RerankError("重排服务调用失败"))
+
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=reranker
+    )
+
+    # 重排挂了不能让问答失败——退回向量序，照常给答案
+    assert result.rerank_degraded is True
+    assert [chunk.chunk_id for chunk in result.chunks] == ["a", "b"]
+    assert result.chunks[0].rerank_score is None
+
+
+async def test_degraded_path_still_respects_rerank_top_n():
+    docs = [_doc(f"第{i}篇", chunk_id=f"c{i}") for i in range(10)]
+    vectors = _FakeVectors([(doc, 0.1 + i * 0.01) for i, doc in enumerate(docs)])
+    reranker = _FakeReranker(fail=RerankError("挂了"))
+
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=reranker, rerank_top_n=3
+    )
+
+    assert len(result.chunks) == 3
+
+
+async def test_vector_store_failure_is_not_swallowed():
+    # 向量库挂了是基础设施问题，不能伪装成「没找到内容」
+    vectors = _FakeVectors([], explode=True)
+    with pytest.raises(RuntimeError, match="collection 挂了"):
+        await retrieve(
+            kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=_FakeReranker()
+        )
+
+
+async def test_empty_collection_returns_empty_result():
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=_FakeVectors([]), reranker=_FakeReranker()
+    )
+    assert result.chunks == []
+    assert result.rerank_degraded is False
+
+
+async def test_reports_rerank_timing_and_token_usage_for_cost_tracking():
+    class _MeteredReranker:
+        """带 last_usage 的重排器，模拟厂商返回用量。"""
+
+        def __init__(self) -> None:
+            self.last_usage = {"total_tokens": 2431}
+
+        async def rerank(self, query, documents):
+            return [RerankHit(index=0, score=0.9)]
+
+    vectors = _FakeVectors([(_doc("甲"), 0.1)])
+    result = await retrieve(
+        kb_id=uuid.uuid4(), question="问题", vectors=vectors, reranker=_MeteredReranker()
+    )
+
+    # 重排是每次提问的固定开销，设计文档 8 节要求在日志里单独记它
+    assert result.rerank_ms > 0
+    assert result.rerank_tokens == 2431
+
+
+async def test_rerank_tokens_is_none_when_the_vendor_omits_usage():
+    # 厂商不返回用量时不能编一个 0——那会让成本统计无声地变成错的
+    class _UnmeteredReranker:
+        last_usage = None
+
+        async def rerank(self, query, documents):
+            return [RerankHit(index=0, score=0.9)]
+
+    vectors = _FakeVectors([(_doc("甲"), 0.1)])
+    result = await retrieve(
+        kb_id=uuid.uuid4(),
+        question="问题",
+        vectors=vectors,
+        reranker=_UnmeteredReranker(),
+    )
+
+    assert result.rerank_tokens is None
+    assert result.chunks, "重排成功但没报用量时，命中结果仍应正常返回"
+
+
+def test_no_hit_message_is_chinese_and_mentions_the_knowledge_base():
+    assert "知识库" in NO_HIT_MESSAGE
+    assert NO_HIT_MESSAGE.endswith("。")

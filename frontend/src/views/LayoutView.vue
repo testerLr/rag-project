@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { ElMessageBox } from 'element-plus'
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
 
+const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
 const roleLabel = computed(() => (auth.isAdmin ? '管理员' : '普通用户'))
+
+// 文档管理页挂在知识库下面，菜单上仍算「知识库」，否则进去后高亮会消失
+const activeNav = computed(() => (route.name === 'chat' ? 'chat' : 'kbs'))
+
+function handleNavigate(name: string): void {
+  void router.push({ name })
+}
 
 async function handleLogout(): Promise<void> {
   try {
@@ -25,6 +33,17 @@ async function handleLogout(): Promise<void> {
   <el-container class="layout">
     <el-header class="layout-header">
       <span class="layout-brand">RAG 知识库平台</span>
+
+      <el-menu
+        class="layout-nav"
+        mode="horizontal"
+        :default-active="activeNav"
+        :ellipsis="false"
+        @select="handleNavigate"
+      >
+        <el-menu-item index="chat">问答</el-menu-item>
+        <el-menu-item index="kbs">知识库</el-menu-item>
+      </el-menu>
 
       <div class="layout-user">
         <el-tag :type="auth.isAdmin ? 'success' : 'info'" size="small">
@@ -57,6 +76,12 @@ async function handleLogout(): Promise<void> {
 .layout-brand {
   font-size: 16px;
   font-weight: 600;
+}
+
+.layout-nav {
+  flex: 1;
+  margin-left: 24px;
+  border-bottom: none;
 }
 
 .layout-user {

@@ -151,9 +151,14 @@ class VectorStore:
         """
         try:
             hits = await self._store(kb_id).asimilarity_search_with_score(query, k=k)
-        except Exception:
+        except ProgrammingError:
             # collection 还不存在（该库一份文档都没成功摄取过）时表里查不到，
-            # 对调用方来说就是「没有命中」，不是错误
+            # 对调用方来说就是「没有命中」，不是错误。
+            #
+            # **只吞这一种。** 曾经这里是 `except Exception`，结果是数据库连不上、
+            # 认证失败之类的故障全被渲染成 `[]`，一路走到问答层的「知识库中没有找到
+            # 相关内容」——用户以为是内容问题（换个问法），实际是运维问题，
+            # 而且日志里连一行错误都没有。OperationalError 等必须继续往上抛。
             return []
         if min_score is None:
             return hits
