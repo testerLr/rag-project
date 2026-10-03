@@ -32,6 +32,10 @@ dependencies = [
     # 重排是 DashScope 原生接口，不是 OpenAI 兼容，用 httpx 手写。
     # dev 里那份是给测试用的，运行时也需要
     "httpx>=0.27",
+    # 结构化日志：loguru。stdlib logging 在 logger.log(level, event, extra=...)
+    # 上要手写 Formatter，loguru 一行 serialize=True 就拿到 JSON 行输出。
+    # 上限 <0.8 是稳态声明，想解锁前先跑 python -c "import loguru"。
+    "loguru>=0.7,<0.8",
 ]
 
 [project.optional-dependencies]

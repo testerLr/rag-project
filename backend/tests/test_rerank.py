@@ -131,10 +131,11 @@ async def test_malformed_hits_are_dropped_not_raised():
     TypeError，整次问答变成「服务暂时不可用」——而设计文档 11 节要求的是
     丢弃脏数据、照常回答。
 
-    这里用 `unittest.mock.patch` 直接拦截 `logging.Logger.log`，**不依赖
+    这里用 `unittest.mock.patch` 直接拦截 `app.logging_setup._emit`，**不依赖
     pytest 的 caplog fixture**。在测试全量顺序里 caplog 偶尔不可靠
-    （见 `tests/test_logging_setup.py:85` 的注释），但 `_parse_hits`
-    是否调过 `logger.log(level=ERROR, event=...)` 这个事实是确定的。
+    （见 `tests/test_logging_setup.py:85` 的注释），且 loguru 根本不进
+    stdlib 的 caplog。`_parse_hits` 是否调过 `_emit(level=ERROR, event=...)`
+    这个事实是确定的。
     """
     from unittest.mock import patch
 
@@ -151,14 +152,14 @@ async def test_malformed_hits_are_dropped_not_raised():
         )
     )
 
-    with patch("logging.Logger.log") as spy:
+    with patch("app.logging_setup._emit") as spy:
         hits = await reranker.rerank("问题", ["甲", "乙", "丙", "丁"])
 
     # 核心断言：脏数据被丢弃，好的留下来
     assert [hit.index for hit in hits] == [0, 3]
 
     # 四条坏数据 → 四条 rerank_hit_malformed ERROR 日志
-    # log_event 调用的是 Logger.log(level, event, extra=...)：level 是 args[0]，值 40=ERROR
+    # _emit(level, event, fields) 签名：level 是 args[0] (40=ERROR)，event 是 args[1]
     malformed_calls = [
         c for c in spy.call_args_list
         if c.args and c.args[0] == 40 and c.args[1] == "rerank_hit_malformed"
