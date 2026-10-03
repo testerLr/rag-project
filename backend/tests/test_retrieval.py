@@ -295,3 +295,56 @@ async def test_all_hits_out_of_range_falls_back_to_a_no_hit_result():
 
     assert result.chunks == []
     assert result.rerank_degraded is False
+
+
+async def test_candidates_are_exposed_on_the_result():
+    """event=chat 日志的 retrievched_chunks 字段取自 result.candidates，必须暴露。
+
+    召回后通过相似度阈值的候选全数都进 candidates，即使它们被重排丢掉了或低于
+    rerank 阈值——日志需要区分"召回找到但被重排丢光"与"召回就没召回来"。
+    """
+    # _FakeReranker 默认按 index 顺序给高分，所有候选都会被重排"选中"——但
+    # 这里我们要表达"候选和最终 chunks 的差异"，所以手写一个 reranker：
+    # 2 个候选，只把 index=0 留下、index=1 丢掉
+    class _PartialReranker:
+        async def rerank(self, query, documents):
+            return [
+                RerankHit(index=0, score=0.95),
+                RerankHit(index=1, score=0.0),  # rerank_min_score=0.05，会被丢
+            ]
+
+    vectors = _FakeVectors(
+        [
+            (_doc("甲"), 0.05),  # sim = 0.95
+            (_doc("乙"), 0.10),  # sim = 0.90
+        ]
+    )
+    result = await retrieve(
+        kb_id=uuid.uuid4(),
+        question="问题",
+        vectors=vectors,
+        reranker=_PartialReranker(),
+    )
+
+    # 重排前 2 条候选都过了相似度阈值
+    assert len(result.candidates) == 2
+    assert [c.content for c in result.candidates] == ["甲", "乙"]
+    # 但只有甲被送进 prompt（乙的 rerank_score < 阈值）
+    assert [c.content for c in result.chunks] == ["甲"]
+    # candidates 是独立副本——后续对 chunks 的修改不应回写到 candidates
+    # （这条保证日志层和 prompt 层互不污染）
+    assert result.candidates[0] is not result.chunks[0]
+
+
+async def test_empty_candidates_returns_empty_lists_on_both_paths():
+    """无候选时 chunks / candidates 都应该是空列表，日志层收到的是 [] 而非 None。"""
+    vectors = _FakeVectors([])
+    result = await retrieve(
+        kb_id=uuid.uuid4(),
+        question="问题",
+        vectors=vectors,
+        reranker=_FakeReranker(),  # 不会被调到——但实现里已经空返回了
+    )
+
+    assert result.chunks == []
+    assert result.candidates == []

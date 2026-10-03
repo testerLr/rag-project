@@ -1,7 +1,10 @@
 import uuid
 
+import pytest
 from langchain_core.documents import Document as LCDocument
+from loguru import logger as _loguru
 
+from app.config import settings
 from app.services.chat import ChatError
 from app.services.qa import QaDeps, answer_stream
 from app.services.rerank import RerankHit
@@ -175,3 +178,92 @@ async def test_degraded_rerank_is_reported_in_done():
     deps = _deps(reranker=_FailingReranker())
     done = [e for e in await _events(deps) if e.type == "done"][-1]
     assert done.data["rerank_degraded"] is True
+
+
+# ---- event=chat 日志载荷 ----
+# 设计文档 8 节 + CLAUDE.md 88 行：检索命中明细是排查问答质量问题的唯一抓手。
+# Question/answer/retrieved_chunks/reranked_chunks 是新增字段——靠下面的测试守。
+
+@pytest.fixture
+def captured():
+    """Capture loguru records emitted during the test."""
+    records: list[dict] = []
+
+    def sink(message):
+        rec = message.record
+        records.append(
+            {
+                "event": rec["message"],
+                "extra": dict(rec["extra"]),
+            }
+        )
+
+    handler_id = _loguru.add(sink, level=0)
+    try:
+        yield records
+    finally:
+        _loguru.remove(handler_id)
+
+
+async def test_chat_log_includes_question_answer_and_chunk_content(captured):
+    """成功路径的 event=chat 日志要带齐：question、answer、retrieved_chunks（含 content）、
+    reranked_chunks（含 content + rerank_score）、hits 元数据。"""
+    deps = _deps()
+    await _events(deps, question="怎么做")
+
+    chat = next(r for r in captured if r["event"] == "chat")
+    extra = chat["extra"]
+
+    assert extra["question"] == "怎么做"
+    assert "答案" in extra["answer"]
+    # retrieved_chunks：重排前的候选，带 content
+    assert len(extra["retrieved_chunks"]) >= 1
+    first = extra["retrieved_chunks"][0]
+    assert first["content"] == "命中内容"
+    assert first["similarity"] == pytest.approx(0.9)
+    assert first["document_name"] == "手册.pdf"
+    assert first["page_no"] == 3
+    # reranked_chunks：重排后送进 prompt 的，带 rerank_score
+    assert len(extra["reranked_chunks"]) == len(extra["hits"])
+    assert extra["reranked_chunks"][0]["rerank_score"] is not None
+    # 老的 hits 元数据仍保留（CLAUDE.md 88 行要求）
+    assert "hits" in extra
+    assert "hit_count" in extra
+    assert "retrieve_ms" in extra
+    assert "rerank_ms" in extra
+
+
+async def test_chat_log_strips_content_when_disabled(captured, monkeypatch):
+    """LOG_INCLUDE_CONTENT=false 时整组内容类字段被剔除——这条守住脱敏契约。"""
+    monkeypatch.setattr(settings, "log_include_content", False)
+    await _events(_deps(), question="怎么做")
+
+    chat = next(r for r in captured if r["event"] == "chat")
+    extra = chat["extra"]
+
+    assert "question" not in extra
+    assert "answer" not in extra
+    assert "hits" not in extra
+    assert "retrieved_chunks" not in extra
+    assert "reranked_chunks" not in extra
+    # 元数据保留（脱敏的目标是正文，不是知识库）。
+    # hit_count 仍可用来判断"召回了多少"——这里是因为 hits 在 _CONTENT_FIELDS 里
+    # 也被剔除（hits 数组里没有 content，但属于内容伞下，避免日后扩展时漏掉）。
+    # 若日后要区分"hits 元数据 vs hits 正文"，再单独拿出去。
+    assert extra["hit_count"] >= 1
+
+
+async def test_no_hit_chat_log_has_empty_chunk_lists(captured):
+    """无命中分支的 event=chat：question/answer 仍在，正文列表为空。"""
+    deps = _deps(hits=[])
+    await _events(deps, question="怎么做")
+
+    chat = next(r for r in captured if r["event"] == "chat")
+    extra = chat["extra"]
+
+    assert extra["question"] == "怎么做"
+    assert extra["answer"] == NO_HIT_MESSAGE
+    assert extra["retrieved_chunks"] == []
+    assert extra["reranked_chunks"] == []
+    assert extra["hits"] == []
+    assert extra["hit_count"] == 0

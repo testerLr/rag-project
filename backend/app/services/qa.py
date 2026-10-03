@@ -25,7 +25,7 @@ from app.logging_setup import log_event
 from app.services.chat import ChatClient, ChatError, build_chat_client
 from app.services.prompt import build_messages
 from app.services.rerank import Reranker, RerankError
-from app.services.retrieval import NO_HIT_MESSAGE, RetrievedChunk, retrieve
+from app.services.retrieval import NO_HIT_MESSAGE, RetrievedChunk, RetrievalResult, retrieve
 from app.services.think_filter import ThinkStripper
 from app.services.vector_store import VectorStore
 
@@ -61,6 +61,87 @@ def _source_payload(chunks: list[RetrievedChunk]) -> list[dict]:
     ]
 
 
+def _hits_summary(chunks: list[RetrievedChunk]) -> list[dict]:
+    """给 `hits` 字段用——CLAUDE.md 要求保留 metadata：chunk_id、document_id、
+    页码、相似度、重排分。不含正文（正文在 retrieved_chunks / reranked_chunks 里）。"""
+    return [
+        {
+            "chunk_id": c.chunk_id,
+            "document_id": c.document_id,
+            "page_no": c.page_no,
+            "similarity": round(c.similarity, 4),
+            "rerank_score": None if c.rerank_score is None else round(c.rerank_score, 4),
+        }
+        for c in chunks
+    ]
+
+
+def _chunk_payload(chunk: RetrievedChunk, *, with_rerank: bool) -> dict:
+    """单条 chunk 的日志载荷。`content` 在 `_CONTENT_FIELDS` 里，
+    `LOG_INCLUDE_CONTENT=false` 时由 `log_event` 上层统一剔除；这里不必分支。
+    """
+    item = {
+        "chunk_id": chunk.chunk_id,
+        "document_name": chunk.document_name,
+        "page_no": chunk.page_no,
+        "heading_path": chunk.heading_path,
+        "content": chunk.content,
+        "similarity": round(chunk.similarity, 4),
+    }
+    if with_rerank:
+        item["rerank_score"] = (
+            None if chunk.rerank_score is None else round(chunk.rerank_score, 4)
+        )
+    return item
+
+
+def _chat_log_payload(
+    *,
+    log_fields: dict,
+    question: str,
+    answer: str,
+    result: RetrievalResult,
+    retrieve_ms: float,
+    generate_ms: float = 0.0,
+    usage: dict | None = None,
+    model: str | None = None,
+) -> dict:
+    """构造 event=chat 日志载荷。两条路径（无命中 / 成功）共用，结构一致。
+
+    - `hits` 是 CLAUDE.md 要求的 metadata 摘要（id、score）
+    - `retrieved_chunks` 是重排前的候选，带 content——排查"召回召回了吗"
+    - `reranked_chunks` 是重排后送进 prompt 的，按重排 score 降序，带 rerank_score
+    - 脱敏由 `_CONTENT_FIELDS` 在 `log_event` 上层统一做（覆盖 question / answer
+      / hits / retrieved_chunks / reranked_chunks），这里不必分支
+    """
+    hits = _hits_summary(result.chunks)
+    top_score = next((h["rerank_score"] for h in hits if h["rerank_score"] is not None), None)
+    payload = {
+        **log_fields,
+        "question": question,
+        "answer": answer,
+        "hits": hits,
+        "retrieved_chunks": [
+            _chunk_payload(c, with_rerank=False) for c in result.candidates
+        ],
+        "reranked_chunks": [
+            _chunk_payload(c, with_rerank=True) for c in result.chunks
+        ],
+        "hit_count": len(hits),
+        "top_score": top_score,
+        "retrieve_ms": retrieve_ms,
+        "rerank_ms": result.rerank_ms,
+        "generate_ms": generate_ms,
+        "rerank_degraded": result.rerank_degraded,
+        "rerank_tokens": result.rerank_tokens,
+    }
+    if usage is not None:
+        payload["prompt_tokens"] = usage.get("prompt_tokens")
+        payload["completion_tokens"] = usage.get("completion_tokens")
+        payload["model"] = model
+    return payload
+
+
 async def answer_stream(
     *,
     kb_id: uuid.UUID,
@@ -86,17 +167,13 @@ async def answer_stream(
     if not result.chunks:
         log_event(
             "chat",
-            **log_fields,
-            question=question,
-            answer=NO_HIT_MESSAGE,
-            hits=[],
-            hit_count=0,
-            top_score=None,
-            retrieve_ms=retrieve_ms,
-            rerank_ms=result.rerank_ms,
-            generate_ms=0.0,
-            rerank_degraded=result.rerank_degraded,
-            rerank_tokens=result.rerank_tokens,
+            **_chat_log_payload(
+                log_fields=log_fields,
+                question=question,
+                answer=NO_HIT_MESSAGE,
+                result=result,
+                retrieve_ms=retrieve_ms,
+            ),
         )
         yield QaEvent("token", {"text": NO_HIT_MESSAGE})
         yield QaEvent(
@@ -137,16 +214,7 @@ async def answer_stream(
     generate_ms = round((time.perf_counter() - started) * 1000, 1)
     answer = "".join(pieces)
 
-    hits = [
-        {
-            "chunk_id": chunk.chunk_id,
-            "document_id": chunk.document_id,
-            "page_no": chunk.page_no,
-            "similarity": round(chunk.similarity, 4),
-            "rerank_score": None if chunk.rerank_score is None else round(chunk.rerank_score, 4),
-        }
-        for chunk in result.chunks
-    ]
+    hits = _hits_summary(result.chunks)
     top_score = next((h["rerank_score"] for h in hits if h["rerank_score"] is not None), None)
     usage = deps.chat.last_usage or {}
 
@@ -154,20 +222,16 @@ async def answer_stream(
     # 就能区分「检索没召回」还是「模型没答好」
     log_event(
         "chat",
-        **log_fields,
-        question=question,
-        answer=answer,
-        hits=hits,
-        hit_count=len(hits),
-        top_score=top_score,
-        retrieve_ms=retrieve_ms,
-        rerank_ms=result.rerank_ms,
-        generate_ms=generate_ms,
-        rerank_degraded=result.rerank_degraded,
-        rerank_tokens=result.rerank_tokens,
-        prompt_tokens=usage.get("prompt_tokens"),
-        completion_tokens=usage.get("completion_tokens"),
-        model=deps.chat.model,
+        **_chat_log_payload(
+            log_fields=log_fields,
+            question=question,
+            answer=answer,
+            result=result,
+            retrieve_ms=retrieve_ms,
+            generate_ms=generate_ms,
+            usage=usage,
+            model=deps.chat.model,
+        ),
     )
 
     yield QaEvent(

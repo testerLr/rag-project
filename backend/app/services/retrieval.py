@@ -22,7 +22,7 @@
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.config import settings
 from app.logging_setup import log_event
@@ -51,6 +51,9 @@ class RetrievedChunk:
 @dataclass(frozen=True)
 class RetrievalResult:
     chunks: list[RetrievedChunk]
+    # 重排前的候选（含被重排丢掉的或低于 rerank 阈值的）——日志需要区分
+    # "召回找到了但重排丢光" 与 "召回就没召回来"
+    candidates: list[RetrievedChunk] = field(default_factory=list)
     # 重排失败、已退回向量序
     rerank_degraded: bool = False
     # 通过相似度阈值的候选数（重排前的规模）
@@ -100,7 +103,12 @@ async def retrieve(
 
     # 候选集为空 → 不调重排、不调 LLM
     if not candidates:
-        return RetrievalResult(chunks=[], rerank_degraded=False, candidate_count=0)
+        return RetrievalResult(
+            chunks=[],
+            candidates=[],
+            rerank_degraded=False,
+            candidate_count=0,
+        )
 
     # ---- 阶段二：重排 ----
     rerank_started = time.perf_counter()
@@ -119,6 +127,7 @@ async def retrieve(
         )
         return RetrievalResult(
             chunks=candidates[:rerank_top_n],
+            candidates=candidates,
             rerank_degraded=True,
             candidate_count=len(candidates),
             rerank_ms=rerank_ms,
@@ -160,6 +169,7 @@ async def retrieve(
 
     return RetrievalResult(
         chunks=ranked[:rerank_top_n],
+        candidates=candidates,
         rerank_degraded=False,
         candidate_count=len(candidates),
         rerank_ms=rerank_ms,
